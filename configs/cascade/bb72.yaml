@@ -1,0 +1,35 @@
+name: bb72_code_capacity
+model:
+  code_family: bb
+  distance: 6
+  rounds: 1
+  hidden_dim: 48
+  parameterization: mup
+  mup_base_width: 64
+  mup_readout_zero_init: true
+  depth: 4
+  bottleneck_factor: 4
+  conv_kernel_time: 1
+  conv_kernel_space: 3
+  residual_scale: paper
+  readout: logical_support_pool
+  bb_readout_scatter: learned
+  task_basis: x
+  bb_spec: bb72
+  data_mode: bb_code_capacity
+noise:
+  model: data_depolarizing
+  p: 0.0055
+train:
+  target_p: 0.0055
+  bootstrap_p: 0.001
+  bootstrap_steps: 400
+  anneal_steps: 1200
+  total_steps: 80000
+  batch_size: 3328
+  output_dir: runs/bb72
+eval:
+  p_values: [0.001, 0.003, 0.0055, 0.008]
+  max_shots: 100000
+  max_errors: 1000
+  batch_size: 4096

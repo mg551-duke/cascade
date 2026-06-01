@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cascade"
+version = "0.1.0"
+description = "Standalone Cascade-style geometry-aware neural decoders for quantum error correction benchmarks."
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "MIT"}
+authors = [{name = "qldpc-bench contributors"}]
+dependencies = [
+  "numpy>=1.24",
+  "torch>=2.2",
+  "stim>=1.13",
+  "sinter>=1.13",
+  "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",
+  "matplotlib>=3.8",
+]
+viz = [
+  "matplotlib>=3.8",
+]
+gpu = [
+  "triton>=2.2; platform_system == 'Linux'",
+]
+
+[tool.setuptools.packages.find]
+where = ["src", "."]
+include = ["cascade*", "qldpc_bench*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

@@ -1,0 +1,45 @@
+name: paper_surface_rotated_d19_l19_h128
+model:
+  code_family: surface
+  distance: 19
+  rounds: 19
+  hidden_dim: 128
+  parameterization: mup
+  mup_base_width: 64
+  mup_readout_zero_init: true
+  depth: 19
+  bottleneck_factor: 4
+  conv_kernel_time: 3
+  conv_kernel_space: 3
+  residual_scale: paper
+  readout: logical_support_pool
+  task_basis: z
+  data_mode: surface_stim
+  torch_compile: true
+noise:
+  model: circuit_depolarizing
+  p: 0.007
+train:
+  target_p: 0.007
+  bootstrap_p: 0.002
+  bootstrap_steps: 400
+  anneal_steps: 1200
+  total_steps: 80000
+  batch_size: 3328
+  output_dir: runs/paper/surface_rotated_d19_l19_h128
+  device: auto
+eval:
+  p_values: [0.002]
+  max_shots: 100000000
+  max_errors: 1000
+  batch_size: 4096
+  output_path: runs/paper/surface_rotated_d19_l19_h128/eval.jsonl
+paper:
+  run_scale: paper_scale
+  figure: Fig. 3a
+  target_name: surface_rotated_d19_p002
+  target_metric: p_l_per_cycle
+  target_p: 0.002
+  reported_hardware: Largest surface model reported as about 200 H200 GPU hours.
+  model_size_evidence: Paper Methods states depth scales as L approximately d; supplementary roofline uses deployment-sized H=128 for d=19.
+  notes: H=128 is a deployment/reference width from the paper roofline section, not a released author checkpoint.

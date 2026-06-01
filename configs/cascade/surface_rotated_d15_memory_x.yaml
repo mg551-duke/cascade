@@ -1,0 +1,33 @@
+name: surface_rotated_d15_memory_x
+model:
+  code_family: surface
+  distance: 15
+  rounds: 15
+  hidden_dim: 128
+  parameterization: mup
+  mup_base_width: 64
+  mup_readout_zero_init: true
+  depth: 8
+  bottleneck_factor: 4
+  conv_kernel_time: 3
+  conv_kernel_space: 3
+  residual_scale: paper
+  readout: logical_support_pool
+  task_basis: x
+  data_mode: surface_stim
+noise:
+  model: circuit_depolarizing
+  p: 0.007
+train:
+  target_p: 0.007
+  bootstrap_p: 0.002
+  bootstrap_steps: 400
+  anneal_steps: 1200
+  total_steps: 80000
+  batch_size: 3328
+  output_dir: runs/surface_rotated_d15_memory_x
+eval:
+  p_values: [0.003, 0.005, 0.007, 0.009]
+  max_shots: 100000
+  max_errors: 1000
+  batch_size: 4096

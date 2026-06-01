@@ -1,0 +1,41 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Packaging/build outputs
+*.egg-info/
+build/
+dist/
+wheelhouse/
+
+# Local environments
+.venv/
+venv/
+env/
+.env
+.env.*
+
+# Cascade experiment artifacts. Keep source/config/docs/tests in git; keep
+# checkpoints, JSONL logs, and large summaries in scratch storage or releases.
+runs/
+outputs/
+artifacts/
+wandb/
+*.pt
+*.pth
+*.ckpt
+*.onnx
+
+# Cluster/editor/system noise
+slurm-*.out
+slurm-*.err
+*.log
+.DS_Store
+.idea/
+.vscode/

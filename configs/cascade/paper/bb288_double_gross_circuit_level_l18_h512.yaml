@@ -1,0 +1,48 @@
+name: paper_bb288_double_gross_circuit_level_l18_h512
+model:
+  code_family: bb
+  distance: 18
+  rounds: 18
+  hidden_dim: 512
+  parameterization: mup
+  mup_base_width: 64
+  mup_readout_zero_init: true
+  depth: 18
+  bottleneck_factor: 4
+  conv_kernel_time: 3
+  conv_kernel_space: 3
+  residual_scale: paper
+  readout: logical_support_pool
+  bb_readout_scatter: learned
+  task_basis: x
+  bb_spec: bb288_double_gross
+  data_mode: bb_circuit_level
+  torch_compile: true
+noise:
+  model: circuit_depolarizing
+  p: 0.0055
+train:
+  target_p: 0.0055
+  bootstrap_p: 0.001
+  bootstrap_steps: 400
+  anneal_steps: 1200
+  total_steps: 80000
+  batch_size: 3328
+  output_dir: runs/paper/bb288_double_gross_circuit_level_l18_h512
+  device: auto
+eval:
+  p_values: [0.002, 0.003, 0.004, 0.0055]
+  max_shots: 100000000
+  max_errors: 1000
+  batch_size: 4096
+  output_path: runs/paper/bb288_double_gross_circuit_level_l18_h512/eval.jsonl
+paper:
+  run_scale: paper_scale
+  figure: Fig. 2c
+  target_name: bb288_double_gross_p002
+  target_metric: p_l_per_cycle
+  target_p: 0.002
+  target_threshold: 1.0e-10
+  reported_hardware: H200 GPU-class training/evaluation; largest BB model reported under 100 H200 GPU hours.
+  model_size_evidence: Extended Data Fig. 4 assumes network depth L=d for BB codes; H=512 is the largest plotted width.
+  notes: Public project page reports roughly 1e-10 per logical qubit per cycle at p=0.2%.
