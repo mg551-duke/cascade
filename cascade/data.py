@@ -12,6 +12,7 @@ import numpy as np
 from .bb import BBCodeCapacityTask, BBCircuitLevelTask, BBCodeGeometry, BBTensorizer
 from .config import CascadeExperimentConfig, config_from_dict
 from .surface import SurfaceDetectorGeometry, SurfaceStimTask, SurfaceTensorizer
+from .surface_code_capacity import SurfaceCodeCapacityTask
 from .tensorize import TensorBatch
 
 
@@ -53,6 +54,38 @@ class SurfaceDataSource:
             "stim_circuit_sha256": sha256(circuit_text.encode("utf-8")).hexdigest(),
             "stim_num_detectors": circuit.num_detectors,
             "stim_num_observables": circuit.num_observables,
+        }
+
+
+@dataclass
+class SurfaceCodeCapacityDataSource:
+    task: SurfaceCodeCapacityTask
+
+    @property
+    def geometry(self) -> SurfaceDetectorGeometry:
+        return self.task.geometry
+
+    @property
+    def tensorizer(self) -> SurfaceTensorizer:
+        return self.task.make_tensorizer()
+
+    def sample_tensor_batch(self, batch_size: int, p: float | None = None) -> TensorBatch:
+        return self.task.sample_tensor_batch(batch_size, p)
+
+    def provenance(self, p: float | None = None) -> dict:
+        code = self.task.code
+        return {
+            "kind": "surface_code_capacity",
+            "memory_basis": self.task.memory_basis,
+            "distance": self.task.distance,
+            "rounds": 1,
+            "noise_model": "code_capacity_iid",
+            "p": self.task.noise.p if p is None else float(p),
+            "hx_shape": list(code.hx.shape),
+            "hz_shape": list(code.hz.shape),
+            "hx_sha256": sha256(code.hx.tobytes()).hexdigest(),
+            "hz_sha256": sha256(code.hz.tobytes()).hexdigest(),
+            "num_data": self.task.num_data,
         }
 
 
@@ -107,6 +140,17 @@ class BBCodeCapacityDataSource:
 def build_data_source(config: CascadeExperimentConfig) -> CascadeDataSource:
     model = config.model
     if model.code_family == "surface":
+        if model.data_mode == "surface_code_capacity":
+            cc_task = SurfaceCodeCapacityTask(
+                distance=int(model.distance or 3),
+                memory_basis=model.task_basis,
+                noise=config.noise,
+                seed=config.train.seed,
+            )
+            cc_tensorizer = cc_task.make_tensorizer(config.train.target_p)
+            config.model.input_channels = cc_tensorizer.input_channels
+            config.model.num_observables = cc_task.geometry.num_observables
+            return SurfaceCodeCapacityDataSource(task=cc_task)
         task = SurfaceStimTask(
             distance=int(model.distance or 3),
             rounds=model.rounds,
