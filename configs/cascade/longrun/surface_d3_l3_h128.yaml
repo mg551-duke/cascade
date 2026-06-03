@@ -1,0 +1,45 @@
+name: longrun_surface_rotated_d3_l3_h128
+model:
+  code_family: surface
+  distance: 3
+  rounds: 3
+  hidden_dim: 128
+  parameterization: mup
+  mup_base_width: 64
+  mup_readout_zero_init: true
+  depth: 3
+  bottleneck_factor: 4
+  conv_kernel_time: 3
+  conv_kernel_space: 3
+  residual_scale: paper
+  readout: logical_support_pool
+  task_basis: z
+  data_mode: surface_stim
+  torch_compile: false
+noise:
+  model: circuit_depolarizing
+  p: 0.007
+train:
+  target_p: 0.007
+  bootstrap_p: 0.002
+  bootstrap_steps: 400
+  anneal_steps: 1200
+  total_steps: 80000
+  batch_size: 3328
+  dtype: bf16
+  checkpoint_every: 2000
+  output_dir: runs/longrun/surface_d3_l3_h128
+  device: auto
+eval:
+  p_values: [0.002, 0.003, 0.005]
+  max_shots: 2000000
+  max_errors: 2000
+  batch_size: 2048
+  output_path: runs/longrun/surface_d3_l3_h128/eval.jsonl
+paper:
+  run_scale: paper_scale
+  figure: Fig. 3a
+  target_name: surface_rotated_d3_p002
+  target_metric: p_l_per_cycle
+  target_p: 0.002
+  notes: Long-run Lambda-ladder config (H=128, L=d, bf16, compile off for unattended robustness).

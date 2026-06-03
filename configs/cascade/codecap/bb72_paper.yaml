@@ -1,0 +1,49 @@
+name: codecap_bb72_paper
+model:
+  code_family: bb
+  distance: 6
+  rounds: 1
+  hidden_dim: 512
+  parameterization: mup
+  mup_base_width: 64
+  mup_readout_zero_init: true
+  depth: 6
+  bottleneck_factor: 4
+  conv_kernel_time: 1
+  conv_kernel_space: 3
+  residual_scale: paper
+  readout: logical_support_pool
+  bb_readout_scatter: learned
+  task_basis: z
+  bb_spec: bb72
+  data_mode: bb_code_capacity
+  bb_convolution: factorized
+  bb_conv_backend: torch
+  torch_compile: false
+noise:
+  model: data_depolarizing
+  p: 0.05
+train:
+  target_p: 0.05
+  bootstrap_p: 0.02
+  bootstrap_steps: 400
+  anneal_steps: 1200
+  total_steps: 80000
+  batch_size: 4096
+  warmup_steps: 1000
+  cosine_steps: 68000
+  output_dir: runs/codecap/bb72_paper
+  device: auto
+  checkpoint_every: 4000
+eval:
+  p_values: [0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08]
+  max_shots: 2000000
+  max_errors: 2000
+  batch_size: 4096
+  output_path: runs/codecap/bb72_paper/eval.jsonl
+paper:
+  run_scale: paper_scale
+  figure: BB code-capacity threshold (Cascade reproduction, paper-scale)
+  target_metric: threshold
+  model_size_evidence: Paper Methods state largest Gross-code model is L=14, H=512; BB depth L=d. bb72 d=6 -> L=6, H=512, learned readout scatter.
+  notes: BB [[72,12,6]] code-capacity; iid bit-flip on one error type, BP-OSD baseline. Paper-scale width/depth/readout vs codecap/bb72.yaml.
