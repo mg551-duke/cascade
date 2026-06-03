@@ -42,8 +42,11 @@ class CascadeModelConfig:
     num_observables: Optional[int] = None
     task_basis: Literal["x", "z"] = "z"
     bb_spec: Optional[str] = None
-    data_mode: Literal["surface_stim", "bb_code_capacity", "bb_circuit_level"] = "surface_stim"
+    data_mode: Literal[
+        "surface_stim", "surface_code_capacity", "bb_code_capacity", "bb_circuit_level"
+    ] = "surface_stim"
     torch_compile: bool = False
+    grad_checkpoint: bool = False
     parameterization: ParameterizationMode = "standard"
     mup_base_width: int = 64
     mup_readout_zero_init: bool = True
@@ -100,6 +103,7 @@ class TrainConfig:
     anneal_steps: int = 1200
     total_steps: int = 80000
     batch_size: int = 3328
+    grad_accum_steps: int = 1
     lr_muon: float = 3e-3
     lr_lion: float = 2e-4
     weight_decay: float = 3e-3

@@ -244,41 +244,49 @@ def train(config: CascadeExperimentConfig, resume_checkpoint: str | Path | None 
     train_log_path = out_dir / "train_log.jsonl"
     train_log_mode = "a" if resume_checkpoint is not None else "w"
 
+    accum = max(1, int(config.train.grad_accum_steps))
+    effective_batch = config.train.batch_size * accum
+    total_micro = config.train.total_steps * accum
     start = time.perf_counter()
     last_log = start
     last_step = start_step
     with train_log_path.open(train_log_mode, encoding="utf-8") as train_log, CascadeBatchProvider(
         config, source
     ) as batches:
-        next_prefetch_step = start_step
+        next_prefetch_micro = start_step * accum
         if batches.is_prefetching:
-            prefetch_until = min(config.train.total_steps, start_step + batches.prefetch_depth)
-            while next_prefetch_step < prefetch_until:
+            prefetch_until = min(total_micro, next_prefetch_micro + batches.prefetch_depth)
+            while next_prefetch_micro < prefetch_until:
                 batches.prefetch(
-                    next_prefetch_step,
+                    next_prefetch_micro,
                     config.train.batch_size,
-                    p=curriculum_p(config.train, next_prefetch_step),
+                    p=curriculum_p(config.train, next_prefetch_micro // accum),
                 )
-                next_prefetch_step += 1
+                next_prefetch_micro += 1
         for step in range(start_step, config.train.total_steps):
             p = curriculum_p(config.train, step)
-            if batches.is_prefetching:
-                batch = batches.get(step)
-                if next_prefetch_step < config.train.total_steps:
-                    batches.prefetch(
-                        next_prefetch_step,
-                        config.train.batch_size,
-                        p=curriculum_p(config.train, next_prefetch_step),
-                    )
-                    next_prefetch_step += 1
-            else:
-                batch = batches.sample_tensor_batch(config.train.batch_size, p=p)
-            x, y = _tensor_batch_to_device(batch, device)
             optimizer.zero_grad(set_to_none=True)
-            with autocast_context(device, config.train.dtype):
-                logits = forward_model(x)
-                loss = loss_fn(logits, y)
-            loss.backward()
+            step_loss = 0.0
+            logits = y = None
+            for micro in range(accum):
+                micro_id = step * accum + micro
+                if batches.is_prefetching:
+                    batch = batches.get(micro_id)
+                    if next_prefetch_micro < total_micro:
+                        batches.prefetch(
+                            next_prefetch_micro,
+                            config.train.batch_size,
+                            p=curriculum_p(config.train, next_prefetch_micro // accum),
+                        )
+                        next_prefetch_micro += 1
+                else:
+                    batch = batches.sample_tensor_batch(config.train.batch_size, p=p)
+                x, y = _tensor_batch_to_device(batch, device)
+                with autocast_context(device, config.train.dtype):
+                    logits = forward_model(x)
+                    loss = loss_fn(logits, y) / accum
+                loss.backward()
+                step_loss += float(loss.detach())
             grad_norm = clip_grad_norm_finite(model.parameters(), config.train.grad_clip_norm)
             scheduler.step()
             optimizer.step()
@@ -287,7 +295,7 @@ def train(config: CascadeExperimentConfig, resume_checkpoint: str | Path | None 
             if (step + 1) % config.train.log_every == 0 or step == start_step:
                 now = time.perf_counter()
                 elapsed = max(now - last_log, 1e-9)
-                shots_s = (step + 1 - last_step) * config.train.batch_size / elapsed
+                shots_s = (step + 1 - last_step) * effective_batch / elapsed
                 with torch.no_grad():
                     batch_metrics = training_batch_metrics(logits, y)
                 mem = torch.cuda.max_memory_allocated(device) / 2**20 if device.type == "cuda" else 0.0
@@ -295,11 +303,13 @@ def train(config: CascadeExperimentConfig, resume_checkpoint: str | Path | None 
                     {
                         "step": step + 1,
                         "p": p,
-                        "loss": float(loss.detach().cpu()),
+                        "loss": step_loss,
                         **batch_metrics,
                         "lr": scheduler.get_last_lr(),
                         "grad_norm": grad_norm,
                         "shots_s": shots_s,
+                        "effective_batch": effective_batch,
+                        "grad_accum_steps": accum,
                         "gpu_mem_mib": mem,
                     },
                     train_log,
@@ -334,7 +344,9 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument("--config", required=True)
     parser.add_argument("--total-steps", type=int)
     parser.add_argument("--batch-size", type=int)
+    parser.add_argument("--grad-accum-steps", type=int)
     parser.add_argument("--log-every", type=int)
+    parser.add_argument("--checkpoint-every", type=int)
     parser.add_argument("--output-dir")
     parser.add_argument("--device")
     parser.add_argument("--seed", type=int)
@@ -347,8 +359,10 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument("--cosine-steps", type=int)
     parser.add_argument("--final-lr-fraction", type=float)
     parser.add_argument("--torch-compile", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--grad-checkpoint", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--task-basis", choices=["x", "z"])
     parser.add_argument("--bb-readout-scatter", choices=["fixed", "learned"])
+    parser.add_argument("--mup-readout-zero-init", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--resume-checkpoint")
     parser.add_argument("--adamw-fallback", action="store_true")
     return parser.parse_args(argv)
@@ -375,12 +389,16 @@ def main(argv: Optional[list[str]] = None) -> Path:
         bb_readout_scatter=args.bb_readout_scatter,
         task_basis=args.task_basis,
         torch_compile=args.torch_compile,
+        grad_checkpoint=args.grad_checkpoint,
+        mup_readout_zero_init=args.mup_readout_zero_init,
     )
     update_dataclass(
         config.train,
         total_steps=args.total_steps,
         batch_size=args.batch_size,
+        grad_accum_steps=args.grad_accum_steps,
         log_every=args.log_every,
+        checkpoint_every=args.checkpoint_every,
         output_dir=args.output_dir,
         device=args.device,
         seed=args.seed,

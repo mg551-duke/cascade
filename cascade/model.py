@@ -7,6 +7,7 @@ from typing import Any, Optional
 import numpy as np
 import torch
 from torch import nn
+from torch.utils.checkpoint import checkpoint
 
 from .bb import BBCodeGeometry, bb_check_to_data_edges
 from .config import CascadeModelConfig
@@ -321,8 +322,17 @@ class CascadeNet(nn.Module):
             trace.node_delta_energy.append(torch.zeros_like(trace.node_energy[-1]))
             trace.logical_logits.append(logits)
             trace.logical_probs.append(torch.sigmoid(logits))
+        use_ckpt = (
+            self.config.grad_checkpoint
+            and trace is None
+            and self.training
+            and torch.is_grad_enabled()
+        )
         for block in self.blocks:
-            delta = block(h)
+            if use_ckpt:
+                delta = checkpoint(block, h, use_reentrant=False)
+            else:
+                delta = block(h)
             h = self._masked(h + delta * self.residual_scale)
             if trace is not None:
                 logits = self.readout(h, self.valid_mask)
