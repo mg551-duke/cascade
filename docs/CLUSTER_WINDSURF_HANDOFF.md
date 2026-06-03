@@ -248,6 +248,125 @@ python scripts/compare_cascade_results.py \
   --output "$CASCADE_RUN_ROOT/paper_bb144_gross_l14_h512/paper_compare.json"
 ```
 
+## Multi-GPU Sweep Orchestration
+
+The reproduction needs many independent runs (surface distance sweep for the
+Lambda fit; several BB code sizes). Each run fits on one GPU, so the most
+efficient use of the 8x A100 node is one job per GPU in parallel.
+`scripts/run_cascade_sweep.py` (backed by `cascade/sweep.py`) distributes jobs
+across GPUs with a slot queue, pins each via `CUDA_VISIBLE_DEVICES`, chains
+train -> eval -> optional baseline compare, captures per-job logs, keeps going
+if a job fails, and writes `sweep_summary.json`.
+
+Preview the plan without launching anything (recommended first):
+
+```bash
+python scripts/run_cascade_sweep.py \
+  --config-glob 'configs/cascade/paper/surface_rotated_d*_l*_h128.yaml' \
+  --gpus 0,1,2,3 --eval-p-values 0.002 --compare-baseline --dry-run
+```
+
+Launch the surface Lambda distance sweep (one run per GPU, EMA eval, MWPM
+head-to-head per distance):
+
+```bash
+python scripts/run_cascade_sweep.py \
+  --config-glob 'configs/cascade/paper/surface_rotated_d*_l*_h128.yaml' \
+  --gpus 0,1,2,3 \
+  --output-root "$CASCADE_RUN_ROOT/surface_lambda_sweep" \
+  --eval-p-values 0.002 --max-shots 100000000 \
+  --compare-baseline
+```
+
+Launch the BB circuit-level sweep across code sizes (BP-OSD head-to-head):
+
+```bash
+python scripts/run_cascade_sweep.py \
+  --configs \
+    configs/cascade/paper/bb72_circuit_level_l6_h512.yaml \
+    configs/cascade/paper/bb144_gross_circuit_level_l14_h512.yaml \
+    configs/cascade/paper/bb288_double_gross_circuit_level_l18_h512.yaml \
+  --gpus 0,1,2 \
+  --output-root "$CASCADE_RUN_ROOT/bb_circuit_sweep" \
+  --max-shots 100000000 --compare-baseline
+```
+
+Notes:
+
+- `--jobs-per-gpu N` packs N runs onto each GPU when models are small enough.
+- Extra training flags pass through with `=` syntax to protect leading dashes,
+  e.g. `--extra-train-arg=--adamw-fallback`.
+- Per-config `eval.p_values` from the YAML are used unless `--eval-p-values`
+  overrides them; `--no-ema` is for short diagnostics only.
+
+## Unattended Long Run (8x A100, surface Lambda ladder + BB)
+
+`configs/cascade/longrun/*.yaml` are the configs used for the multi-hour
+unattended reproduction run on this node. They are paper-recipe (80k steps,
+bf16, L=d, MuP) with `torch_compile: false` (robustness) and per-distance batch
+sizes tuned to fit 80GB (measured peak memory, not the d^2 estimate):
+
+| config | batch | measured peak | ~80k-step ETA |
+| --- | --- | --- | --- |
+| surface d3/d5/d7 | 3328 | 2 / 8 / 23 GB | 1.2 / 2.5 / 8 h |
+| surface d9 | 3328 | 55 GB | ~19 h |
+| surface d11 | 1664 | 55 GB | ~20 h |
+| surface d13 | 768 | ~48 GB | ~17 h |
+| surface d15 | 512 | ~54 GB | ~19 h |
+| bb72 (L6,H512) | 1024 | 48 GB | ~2 days |
+| bb144 / bb288 | 128 / 32 | fits | queued, very slow |
+
+BB H=512 at paper batch 3328 **OOMs on 80GB** (needs H200/141GB); the long-run
+BB configs use small batches (documented deviation) and bb144/bb288 are queued
+behind the surface ladder.
+
+Launch (detached so it survives logout; `expandable_segments` cuts fragmentation
+OOM risk):
+
+```bash
+PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True setsid nohup \
+  .venv/bin/python scripts/run_cascade_sweep.py \
+  --configs \
+    configs/cascade/longrun/surface_d3_l3_h128.yaml \
+    configs/cascade/longrun/surface_d5_l5_h128.yaml \
+    configs/cascade/longrun/surface_d7_l7_h128.yaml \
+    configs/cascade/longrun/surface_d9_l9_h128.yaml \
+    configs/cascade/longrun/surface_d11_l11_h128.yaml \
+    configs/cascade/longrun/surface_d13_l13_h128.yaml \
+    configs/cascade/longrun/surface_d15_l15_h128.yaml \
+    configs/cascade/longrun/bb72_circuit_level_l6_h512.yaml \
+    configs/cascade/longrun/bb144_gross_circuit_level_l14_h512.yaml \
+    configs/cascade/longrun/bb288_double_gross_circuit_level_l18_h512.yaml \
+  --gpus 0,1,2,3,4,5,6,7 --output-root runs/longrun > runs/longrun/sweep.out 2>&1 &
+```
+
+Monitor at any time (steps, shots/s, eval/checkpoint status, GPUs):
+
+```bash
+bash scripts/longrun_status.sh
+```
+
+When the surface ladder has >=4 distances evaluated, fit Lambda (target >= 8.4
+at p=0.002) and compare against the public target:
+
+```bash
+.venv/bin/python scripts/compare_cascade_results.py \
+  runs/longrun/surface_*/eval.jsonl \
+  --output runs/longrun/surface_lambda_compare.json
+```
+
+Head-to-head vs MWPM on a finished surface checkpoint (same sampled shots):
+
+```bash
+.venv/bin/python scripts/compare_decoders.py \
+  --checkpoint runs/longrun/surface_d9_l9_h128/checkpoint_last.pt \
+  --device cuda --output runs/longrun/surface_d9_compare.jsonl
+```
+
+Per-run periodic checkpoints land every 2000 steps (`checkpoint_<step>.pt`), so
+runs that have not finished training can still be evaluated/resumed. Resume a
+run with `scripts/train_cascade.py --resume-checkpoint <path>`.
+
 ## Known Deviations And Risks
 
 - No author checkpoint weights or full author implementation are public.

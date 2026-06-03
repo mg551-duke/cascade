@@ -261,6 +261,57 @@ pickle-safe checkpoint-backed use. Tests cover deterministic output, `uint8`
 shape, BB circuit-level tensorization, checkpoint-backed surface decoding, and
 shot counts not divisible by the decoder batch size.
 
+## Baseline Decoders
+
+`cascade.baselines` provides classical reference decoders so the paper's central
+"beats existing decoders" claim can be tested directly. Both decode from the
+exact same Stim circuit / detector-error-model (DEM) as Cascade, so a
+head-to-head on **identical sampled shots** is possible.
+
+- **MWPM** (`MwpmDecoder`) wraps `pymatching.Matching.from_detector_error_model`
+  on the graphlike (`decompose_errors=True`) DEM. It is the surface-code
+  baseline. MWPM is not applied to BB/qLDPC codes because their errors are not
+  graphlike.
+- **BP-OSD** (`BpOsdDecoder`) wraps `ldpc`'s belief-propagation + ordered-
+  statistics decoder. The DEM is flattened to a GF(2) check matrix, observable
+  matrix, and per-error priors via `dem_to_matrices`. It is the BB/qLDPC
+  baseline (circuit-level via DEM, code-capacity via the CSS check matrix).
+  Default config: `bp_method="product_sum"`, `max_iter=30`, `osd_method="osd_cs"`,
+  `osd_order=7` (overridable on the CLI and recorded in output rows).
+
+`scripts/compare_decoders.py` (module `cascade.baselines.main`) samples one set
+of shots per `p` and decodes them with every requested decoder. Passing
+`--checkpoint` adds a `cascade` decoder that tensorizes the same shots and runs
+the trained model, so each row is directly comparable. Output JSONL rows reuse
+the evaluation schema (`p_block`, `p_l_per_cycle`, Wilson `p_block_interval`,
+transformed `p_l_per_cycle_interval`, and a `no_flip_*` baseline), so the
+existing `compare_cascade_results.py` and `analyze_cascade_scaling.py` tooling
+can consume baseline rows (including surface `Lambda` fits for MWPM). Install the
+decoders with `pip install -e '.[baselines]'`.
+
+## Multi-GPU Sweep Orchestration
+
+`cascade.sweep` (CLI `scripts/run_cascade_sweep.py`) runs many independent
+train/eval jobs in parallel across GPUs, which is how the reproduction produces
+a surface distance sweep (for the `Lambda` fit) or several BB code sizes
+efficiently. Each run fits on one GPU, so the scheduler assigns one job per GPU
+slot (via a queue), pins it with `CUDA_VISIBLE_DEVICES`, and chains
+`train -> eval -> optional compare_decoders` for that config. It captures
+per-job logs (`sweep_job.log`), continues past individual failures, and writes a
+machine-readable `sweep_summary.json`.
+
+- `build_job_steps` is a pure function returning the exact `(env, [(step, argv)])`
+  per job, so the plan is unit-tested and `--dry-run` prints it without executing.
+- `run_sweep` bounds concurrency to `len(gpus) * jobs_per_gpu`; the per-GPU runner
+  is injectable, so scheduling, GPU reuse, and failure handling are tested without
+  real GPUs or subprocesses.
+- `jobs_from_configs` builds one job per config (name from the config stem) and
+  applies shared overrides (`--total-steps`, `--batch-size`, `--eval-p-values`,
+  `--max-shots`, `--no-ema`, `--compare-baseline`, repeatable `--extra-train-arg`).
+
+See `docs/CLUSTER_WINDSURF_HANDOFF.md` for the surface-Lambda and BB sweep launch
+commands.
+
 ## Profiling And Export
 
 `scripts/profile_cascade.py` measures cold-start latency, warm latency,
@@ -331,6 +382,13 @@ smoke that uses the intended Muon+Lion optimizer split instead of the AdamW
 fallback. It is slower on CPU, but it is the preferred local BB diagnostic before
 scaling toward paper-size runs. Use `--experiment NAME` to run only one named
 experiment from the assembled default/optional set.
+
+## Visualization
+
+A faithful, semantically-honest visualization stack for trained Cascade decoders
+(trace extraction, diagnostic probes, representative recovery, attribution,
+static rendering, and a relay-compatible web bundle) is documented separately in
+[`cascade_visualization.md`](cascade_visualization.md).
 
 ## Known Deviations
 

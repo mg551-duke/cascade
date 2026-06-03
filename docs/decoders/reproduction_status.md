@@ -24,6 +24,75 @@ Sources:
 - https://arxiv.org/abs/2604.08358
 - https://andigu.github.io/projects/cascade/
 
+## Surface Code Lambda — GPU Long-Run Results
+
+Paper-scale GPU runs (80k steps, effective batch 3328, bf16, MuP, EMA eval) for
+the rotated surface memory ladder live under
+`runs/longrun/surface_d{D}_l{D}_h128/`. These are the headline surface results.
+
+### High-statistics Cascade vs MWPM at p=0.002 (per-cycle logical error)
+
+Cascade numbers are EMA evals re-run to tight confidence (>=500 block errors for
+the resolved distances). MWPM is `pymatching` on identical circuits.
+
+| d | Cascade P_L/cycle (shots, blk err) | MWPM P_L/cycle (shots, blk err) | Cascade/MWPM |
+|---:|---|---|---:|
+| 3 | 8.03e-4 (0.64M, 1536) | 1.09e-3 (0.12M, 401) | 0.74x |
+| 5 | 1.14e-4 (2.11M, 1202) | 2.02e-4 (0.40M, 406) | 0.56x |
+| 7 | 1.38e-5 (8.27M, 800)  | 4.43e-5 (0.97M, 302) | 0.31x |
+| 9 | 2.81e-6 (19.78M, 500) | 8.09e-6 (3.45M, 251) | 0.35x |
+| 11| (H=128 under-resolved) | 1.69e-6 (10.79M, 200) | — |
+
+Distance-suppression factor `Lambda = P_L(d-2)/P_L(d)`:
+
+- Cascade: `Lambda(3->5)=7.05`, `Lambda(5->7)=8.24`, `Lambda(7->9)=4.91`.
+- MWPM: `Lambda(3->5)=5.39`, `Lambda(5->7)=4.57`, `Lambda(7->9)=5.47`,
+  `Lambda(9->11)=4.80` (mean ~5.0, matching the public MWPM `~5.0`).
+
+**Match status:** Cascade reproduces paper-level suppression (`Lambda ~8`,
+target `~8.4`) and beats MWPM in absolute `P_L/cycle` at **every** distance for
+`d=3,5,7`. At `d=9` the absolute `P_L` still beats MWPM by ~2.9x, but the
+Cascade `Lambda` collapses to MWPM's level (~5), so the suppression advantage
+vanishes from `d>=9` with the current `H=128` models.
+
+### Root cause of the d>=9 collapse: model width, not batch
+
+The `d=9` model was trained at the **full** effective batch 3328 yet still gives
+`Lambda(7->9)=4.91` with a tight CI, and its training loss plateaus around
+`~0.05` for the last 50k steps (a capacity floor, not under-convergence). All
+surface configs use `hidden_dim=128` with `bottleneck_factor=4`, so the spatial
+conv only sees `H/4 = 32` channels. The configs use `parameterization: mup`
+(`mup_base_width=64`) specifically so width can be scaled with LR transfer, and
+the hard BB configs already use `H=512`. The `d=11/13/15` longrun checkpoints
+were additionally batch-starved (batch `1664/768/512` vs `3328`) and show a flat
+`~12-13` block-error floor at 2M shots.
+
+### Width-scaled retraining (in progress)
+
+Fix: retrain `d>=9` at larger width (`H=256`, MuP handles LR), restoring the full
+effective batch via gradient accumulation.
+
+- `configs/cascade/longrun/surface_d9_l9_h256.yaml`: `H=256`, micro-batch 1664 x
+  `grad_accum 2` = eff 3328, no checkpointing (~51.7GB, ~2470 shots/s, ~31h).
+- `configs/cascade/longrun/surface_d11_l11_h256.yaml`: `H=256`, micro-batch 832 x
+  `grad_accum 4` = eff 3328 (~53.8GB, ~1137 shots/s, ~60h).
+- A `d=11` `H=128` full-batch run serves as the batch-vs-capacity control.
+
+`d9` `H=256` has 1.43M params vs 360k at `H=128`. Recovery target:
+`Lambda(7->9)` back toward ~8 once retrained, then re-fit the full ladder.
+
+### Training infrastructure added for these runs
+
+- **Gradient accumulation:** `train.grad_accum_steps` (CLI `--grad-accum-steps`);
+  each optimizer step sums `accum` micro-batches with `loss/accum` scaling and
+  logs `effective_batch`. Lets large-`d` models keep batch 3328 within 80GB.
+- **Gradient checkpointing:** `model.grad_checkpoint` (CLI `--grad-checkpoint`);
+  wraps each residual block in `torch.utils.checkpoint`. Train-mode gradients
+  match the plain forward exactly because BatchNorm uses input-determined batch
+  statistics (only running-stat buffers double-update, which is benign).
+- Tests in `tests/decoders/cascade/test_grad_accum.py` pin accumulation
+  correctness and checkpoint gradient equivalence; full suite is green (146).
+
 ## Current Package Layout
 
 `cascade` is now the standalone package. The `qldpc_bench.decoders.cascade`
@@ -1338,7 +1407,14 @@ diagnostic without repeating the default smoke trio.
 
 ## Current Match Assessment
 
-Current results do not match the paper's reported paper-scale results.
+**Surface Lambda (GPU long-run):** see "Surface Code Lambda — GPU Long-Run
+Results" above. Cascade reproduces paper-level suppression (`Lambda ~8`) and
+beats MWPM for `d=3,5,7`; `d>=9` is being retrained at `H=256` to recover the
+suppression slope (capacity, not batch). The notes below about CPU smoke runs
+predate the GPU ladder and are retained for history.
+
+Current local-smoke results do not match the paper's reported paper-scale
+results.
 
 Primary reasons:
 
@@ -1372,7 +1448,9 @@ Primary reasons:
 
 1. Scale BB circuit-level training beyond the 1200-step CPU smoke run and compare
    against the paper p-grid.
-2. Run surface d=7/d=11/d=15/d=19 with full training length and EMA evaluation.
+2. Finish the `H=256` retrains for surface `d=9/d=11` (and decide `d=13/d=15`),
+   then re-run high-statistics EMA evals at `p=0.002` and re-fit the full ladder
+   `Lambda` against the `~8.4` target with MWPM head-to-head.
 3. Run BB72/BB144/BB288 circuit-level experiments at the paper p-grid.
 4. Compare BB `P_L/cycle`, surface `Lambda`, confidence curves, calibration
    bins, and latency against the targets above.
