@@ -29,6 +29,11 @@ viz = [
 gpu = [
   "triton>=2.2; platform_system == 'Linux'",
 ]
+baselines = [
+  "pymatching>=2.2",
+  "ldpc>=2.0",
+  "scipy>=1.10",
+]
 
 [tool.setuptools.packages.find]
 where = ["src", "."]

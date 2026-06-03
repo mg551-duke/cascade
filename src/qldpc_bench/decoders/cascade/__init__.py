@@ -4,6 +4,7 @@ from importlib import import_module
 import sys
 
 _SUBMODULES = [
+    "baselines",
     "bb",
     "calibration",
     "compare",
@@ -22,6 +23,8 @@ _SUBMODULES = [
     "scaling",
     "sinter_adapter",
     "surface",
+    "surface_code_capacity",
+    "sweep",
     "tensorize",
     "train",
     "visualize",
