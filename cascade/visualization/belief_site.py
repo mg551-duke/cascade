@@ -124,17 +124,77 @@ def _one_logical_support(mat) -> list:
     return [int(j) for j in np.nonzero(a[row])[0]]
 
 
+def _bb_embed_shifts(hx, hz, ell, m):
+    """Per-sublattice integer cell-shifts ``(aL, aR, aZ)`` that make a BB code's
+    Tanner bonds maximally local on the ``(2l) x (2m)`` checkerboard torus.
+
+    The X-check plane is the gauge origin (``aX = (0, 0)``). For each shift we
+    place ``L(i, j)`` at ``(2((i+aLx)%l), 2((j+aLy)%m))`` and ``R(i, j)`` at the
+    odd/odd image, then count how many of the weight-6 check's bonds land at
+    nearest-neighbour distance (length 1). Each BB stabiliser polynomial has the
+    form ``(adjacent pair) + (one far term)``, so at most 2 of its 3 bonds per
+    data block can be NN -- a ceiling of 4 NN + 2 far per check. We greedily lock
+    the X-check optimum (it is symmetric in L/R), then shift the Z-check plane to
+    recover its own 4 NN. For the gross-code family this yields the relay layout
+    (4 unit bonds + 2 long wrap-arounds per check) exactly.
+    """
+    hm = ell * m
+    PXh, PYh = float(ell), float(m)  # half-periods (period = 2*ell, 2*m)
+
+    def cell(q):
+        return divmod(int(q) % hm, m)
+
+    def members(hrow):
+        idx = np.nonzero(hrow)[0]
+        return ([cell(q) for q in idx if q < hm], [cell(q) for q in idx if q >= hm])
+
+    LX, RX = members(hx[0])  # X-check row 0 -> algebraic cell (0, 0)
+    LZ, RZ = members(hz[0])  # Z-check row 0 -> algebraic cell (0, 0)
+
+    def is_nn(gx, gy, cx, cy):
+        dx = (gx - cx + PXh) % (2 * PXh) - PXh
+        dy = (gy - cy + PYh) % (2 * PYh) - PYh
+        return dx * dx + dy * dy <= 1.0001
+
+    def posL(c, a):
+        return (2 * ((c[0] + a[0]) % ell), 2 * ((c[1] + a[1]) % m))
+
+    def posR(c, a):
+        return (2 * ((c[0] + a[0]) % ell) + 1, 2 * ((c[1] + a[1]) % m) + 1)
+
+    cells = [(dx, dy) for dx in range(ell) for dy in range(m)]
+    nnXL = {a: sum(is_nn(*posL(c, a), 0, 1) for c in LX) for a in cells}
+    nnXR = {a: sum(is_nn(*posR(c, a), 0, 1) for c in RX) for a in cells}
+    maxL, maxR = max(nnXL.values()), max(nnXR.values())
+    candL = [a for a in cells if nnXL[a] == maxL]
+    candR = [a for a in cells if nnXR[a] == maxR]
+
+    best = None
+    for aL in candL:
+        for aR in candR:
+            for aZ in cells:
+                zcx, zcy = 2 * (aZ[0] % ell) + 1, 2 * (aZ[1] % m)
+                nz = (sum(is_nn(*posL(c, aL), zcx, zcy) for c in LZ)
+                      + sum(is_nn(*posR(c, aR), zcx, zcy) for c in RZ))
+                score = maxL + maxR + nz
+                if best is None or score > best[0]:
+                    best = (score, aL, aR, aZ)
+    return best[1], best[2], best[3]
+
+
 def _bb_relay_geometry(geometry) -> dict:
     """qldpc-bp-dynamics-style BB embedding: a ``(2l) x (2m)`` checkerboard torus.
 
-    Data qubit ``q = half*(l*m) + x*m + y`` is placed at L:``(2x, 2y)`` /
-    R:``(2x+1, 2y+1)``; X-check ``r`` at ``(2x, 2y+1)`` and Z-check ``r`` at
-    ``(2x+1, 2y)`` for cell ``(x, y) = divmod(r, m)``. Tanner edges are drawn to
-    the nearest torus image (period ``2l x 2m``) with wrap/long flags, exactly the
-    layout convention used by the relay ``qldpc-bp-dynamics`` BB viewer. Membership
-    comes from this checkpoint's actual ``H_X``/``H_Z`` (the code being decoded),
-    so positions are self-consistent even though the polynomials differ from
-    relay's own bb72/gross instances.
+    Cascade's BB codes ARE the standard gross-code family (``A = x^3+y+y^2``,
+    ``B = y^3+x+x^2`` on the same ``(l, m)`` as the relay bb72/gross instances --
+    i.e. the *same code*, not merely an isomorphic one). The only freedom is the
+    2D placement, so we choose per-sublattice shifts (:func:`_bb_embed_shifts`)
+    that make 4 of each weight-6 check's bonds nearest-neighbour and the other 2
+    the long wrap-arounds, reproducing the relay layout. Qubit/check INDICES and
+    the Tanner membership are taken verbatim from this checkpoint's ``H_X``/``H_Z``
+    and are unchanged -- only the drawn positions move, so beliefs stay attached
+    to the right qubits. Edges are drawn to the nearest torus image; ``long`` flags
+    the (non-NN) wrap-around bonds the viewer fades.
     """
     spec = geometry.spec
     ell, m = int(spec.ell), int(spec.m)
@@ -143,6 +203,7 @@ def _bb_relay_geometry(geometry) -> dict:
     hx = np.asarray(geometry.hx, dtype=np.uint8) & 1
     hz = np.asarray(geometry.hz, dtype=np.uint8) & 1
     period_x, period_y = 2 * ell, 2 * m
+    aL, aR, aZ = _bb_embed_shifts(hx, hz, ell, m)
 
     def _cell(q):
         half, rem = divmod(int(q), hm)
@@ -151,7 +212,9 @@ def _bb_relay_geometry(geometry) -> dict:
 
     def _data_xy(q):
         half, x, y = _cell(q)
-        return (2 * x + half, 2 * y + half)
+        if half == 0:
+            return (2 * ((x + aL[0]) % ell), 2 * ((y + aL[1]) % m))
+        return (2 * ((x + aR[0]) % ell) + 1, 2 * ((y + aR[1]) % m) + 1)
 
     def _wrap(cx, cy, tx, ty):
         ex, ey, wx, wy = tx, ty, 0, 0
@@ -167,7 +230,7 @@ def _bb_relay_geometry(geometry) -> dict:
         while ey - cy < -m:
             ey += period_y
             wy -= 1
-        is_long = abs(ex - cx) >= ell or abs(ey - cy) >= m
+        is_long = (ex - cx) ** 2 + (ey - cy) ** 2 > 2.25
         return ex, ey, wx, wy, bool(is_long)
 
     data_qubits = []
@@ -176,7 +239,7 @@ def _bb_relay_geometry(geometry) -> dict:
         qx, qy = _data_xy(q)
         data_qubits.append({
             "index": q, "x": float(qx), "y": float(qy),
-            "block": "L" if half == 0 else "R", "cell_i": x, "cell_j": y,
+            "block": "L" if half == 0 else "R", "cell_i": qx // 2, "cell_j": qy // 2,
         })
 
     x_stabilizers, z_stabilizers, edges = [], [], []
@@ -195,7 +258,7 @@ def _bb_relay_geometry(geometry) -> dict:
                           "wrap_x": wx, "wrap_y": wy, "wrap": bool(wx or wy), "long": lg})
     for r in range(hm):
         x, y = divmod(r, m)
-        cx, cy = 2 * x + 1, 2 * y
+        cx, cy = 2 * ((x + aZ[0]) % ell) + 1, 2 * ((y + aZ[1]) % m)
         members = [int(j) for j in np.nonzero(hz[r])[0]]
         z_stabilizers.append({"index": r, "x": float(cx), "y": float(cy), "data_qubits": members})
         for q in members:
