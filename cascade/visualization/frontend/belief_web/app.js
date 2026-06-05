@@ -460,7 +460,7 @@ function drawBBLattice() {
   const lMax = lens.length ? Math.max(...lens) : 1;
   const edgeOpacity = (e) => {
     const t = lMax > lMin ? (edgeLen(e) - lMin) / (lMax - lMin) : 0;
-    return 0.1 + 0.52 * Math.pow(1 - t, 1.6);
+    return 0.34 + 0.44 * Math.pow(1 - t, 1.6);
   };
   gEdges
     .selectAll("path")

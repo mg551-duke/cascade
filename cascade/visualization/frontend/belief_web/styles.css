@@ -178,13 +178,17 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .bb-layout .plaq.z.lit { fill: rgba(255,107,107,0.32); stroke: #ff8f8f; }
 .bb-layout .data-dot { stroke: rgba(255,255,255,0.9); stroke-width: 0.02; }
 .bb-layout .data-dot.hover { stroke: var(--accent); stroke-width: 0.07; }
-/* Tanner bonds: per-bond opacity is set inline (graded by geometric length) so
-   nearest-neighbour bonds stay solid and the far wrap-around bonds fade out
-   (cf. qldpc-bp-dynamics / arXiv:2308.07915 Fig. 2). */
+/* Tanner bonds (cf. qldpc-bp-dynamics / arXiv:2308.07915 Fig. 2). Per-bond
+   opacity is set inline (graded by geometric length) so nearest-neighbour bonds
+   stay crisp and the far wrap-around bonds fade but remain visible. A/B edge
+   convention: colour by check type (X blue / Z red), dash the A-polynomial bonds
+   and keep the B-polynomial bonds solid; the long wrap-arounds are always solid. */
 .bb-edge { pointer-events: none; fill: none; stroke-width: 0.035; stroke-linecap: round; }
 .bb-edge.x { stroke: rgba(91,140,255,0.95); }
 .bb-edge.z { stroke: rgba(255,107,107,0.9); }
-.bb-edge.long { stroke-width: 0.028; }
+.bb-edge.a { stroke-dasharray: 0.13 0.08; }
+.bb-edge.b { stroke-dasharray: none; }
+.bb-edge.long { stroke-width: 0.028; stroke-dasharray: none; }
 /* thin L/R block ring hugging the belief core (kept deliberately slim). */
 .bb-shell { pointer-events: none; fill: none; stroke-width: 0.05; }
 .bb-shell.l { stroke: #2dd4bf; }
