@@ -158,13 +158,13 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .plaq.z.lit { fill: rgba(168,130,255,0.30); stroke: #c4a6ff; }
 .data-dot { stroke: #0b1020; stroke-width: 0.03; cursor: pointer; }
 .data-dot.hover { stroke: #ffffff; stroke-width: 0.08; }
-.truth-ring { fill: none; stroke: #111; stroke-width: 0.06; }
+.truth-ring { fill: none; stroke: #111; stroke-width: 0.10; }
 /* depolarizing (XYZ) overlay, all drawn as bright rings for parity: X = blue,
    Y = magenta, Z = red. X stays "invisible to this basis" semantically (see the
    legend + tooltip), but is coloured brightly so all three Paulis read clearly. */
-.truth-ring.pauli-z { stroke: #ef4444; stroke-width: 0.085; }
-.truth-ring.pauli-y { stroke: #ff5fd2; stroke-width: 0.085; }
-.truth-ring.pauli-x { stroke: #3b82f6; stroke-width: 0.085; }
+.truth-ring.pauli-z { stroke: #ef4444; stroke-width: 0.125; }
+.truth-ring.pauli-y { stroke: #ff5fd2; stroke-width: 0.125; }
+.truth-ring.pauli-x { stroke: #3b82f6; stroke-width: 0.125; }
 .logical-line { stroke: var(--warn); stroke-width: 0.05; stroke-dasharray: 0.14 0.10; fill: none; opacity: 0.8; }
 .axis text { fill: var(--muted); font-size: 9px; }
 .axis line, .axis path { stroke: var(--line); }
@@ -183,12 +183,12 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
    stay crisp and the far wrap-around bonds fade but remain visible. A/B edge
    convention: colour by check type (X blue / Z red), dash the A-polynomial bonds
    and keep the B-polynomial bonds solid; the long wrap-arounds are always solid. */
-.bb-edge { pointer-events: none; fill: none; stroke-width: 0.035; stroke-linecap: round; }
+.bb-edge { pointer-events: none; fill: none; stroke-width: 0.052; stroke-linecap: round; }
 .bb-edge.x { stroke: rgba(91,140,255,0.95); }
 .bb-edge.z { stroke: rgba(255,107,107,0.9); }
 .bb-edge.a { stroke-dasharray: 0.13 0.08; }
 .bb-edge.b { stroke-dasharray: none; }
-.bb-edge.long { stroke-width: 0.028; stroke-dasharray: none; }
+.bb-edge.long { stroke-width: 0.03; stroke-dasharray: none; }
 /* thin L/R block ring hugging the belief core (kept deliberately slim). */
 .bb-shell { pointer-events: none; fill: none; stroke-width: 0.05; }
 .bb-shell.l { stroke: #2dd4bf; }

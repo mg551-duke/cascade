@@ -182,19 +182,138 @@ def _bb_embed_shifts(hx, hz, ell, m):
     return best[1], best[2], best[3]
 
 
-def _bb_relay_geometry(geometry) -> dict:
-    """qldpc-bp-dynamics-style BB embedding: a ``(2l) x (2m)`` checkerboard torus.
+_BB_GROSS_A = (3, 1, 2)
+_BB_GROSS_B = (3, 1, 2)
 
-    Cascade's BB codes ARE the standard gross-code family (``A = x^3+y+y^2``,
-    ``B = y^3+x+x^2`` on the same ``(l, m)`` as the relay bb72/gross instances --
-    i.e. the *same code*, not merely an isomorphic one). The only freedom is the
-    2D placement, so we choose per-sublattice shifts (:func:`_bb_embed_shifts`)
-    that make 4 of each weight-6 check's bonds nearest-neighbour and the other 2
-    the long wrap-arounds, reproducing the relay layout. Qubit/check INDICES and
-    the Tanner membership are taken verbatim from this checkpoint's ``H_X``/``H_Z``
-    and are unchanged -- only the drawn positions move, so beliefs stay attached
-    to the right qubits. Edges are drawn to the nearest torus image; ``long`` flags
-    the (non-NN) wrap-around bonds the viewer fades.
+
+def _bb_ref_embedding(ell, m):
+    """Reference screen-grid embedding of the gross-code 3/6 BB family.
+
+    Mirrors ``make_bivariate_bicycle_code`` from qldpc-bp-dynamics: L data on the
+    even/even sublattice, R data on odd/odd, X-checks on even/odd, Z-checks on
+    odd/even, with the paper's six explicit weight-6 bonds per check (4 nearest
+    neighbours + 2 long wrap-arounds) and their geometric ``A``/``B`` labels. Both
+    long wrap-arounds are ``B``, so among the 4 nearest neighbours there are 3 ``A``
+    and 1 ``B`` (cf. arXiv:2308.07915 Fig. 2). Returns reference-indexed
+    ``(data_xy, x_centers, z_centers, edgemap, Hx, Hz)`` where
+    ``edgemap[(kind, stab, qubit)]`` holds the drawn endpoint + poly/long flags.
+    """
+    lm = ell * m
+    n = 2 * lm
+    width, height = 2 * ell, 2 * m
+    data = np.zeros((n, 2), dtype=float)
+    xc = np.zeros((lm, 2), dtype=float)
+    zc = np.zeros((lm, 2), dtype=float)
+
+    def cell(i, j):
+        return (i % ell) * m + (j % m)
+
+    for q in range(lm):
+        i, j = divmod(q, m)
+        data[q] = (2 * i, 2 * j)
+        data[lm + q] = (2 * i + 1, 2 * j + 1)
+        xc[q] = (2 * i, 2 * j + 1)
+        zc[q] = (2 * i + 1, 2 * j)
+
+    Hx = np.zeros((lm, n), dtype=np.uint8)
+    Hz = np.zeros((lm, n), dtype=np.uint8)
+    edgemap = {}
+
+    def cg(x, y):
+        return x % width, y % height
+
+    def lq(x, y):
+        gx, gy = cg(x, y)
+        return cell(gx // 2, gy // 2)
+
+    def rq(x, y):
+        gx, gy = cg(x, y)
+        return lm + cell((gx - 1) // 2, (gy - 1) // 2)
+
+    def add(kind, stab, q, poly, lng, tx, ty):
+        centers = xc if kind == "x" else zc
+        cx, cy = float(centers[stab, 0]), float(centers[stab, 1])
+        px, py = float(data[q, 0]), float(data[q, 1])
+        edgemap[(kind, int(stab), int(q))] = {
+            "poly": poly, "long": bool(lng),
+            "x1": cx, "y1": cy, "x2": float(tx), "y2": float(ty),
+            "wrap_x": int(round((tx - px) / width)),
+            "wrap_y": int(round((ty - py) / height)),
+        }
+
+    for c in range(lm):
+        i, j = divmod(c, m)
+        x, y = 2 * i, 2 * j + 1
+        for q, poly, lng, tx, ty in (
+            (lq(x, y - 1), "A", False, x, y - 1),
+            (lq(x, y + 1), "A", False, x, y + 1),
+            (rq(x - 1, y), "B", False, x - 1, y),
+            (rq(x + 1, y), "A", False, x + 1, y),
+            (rq(x - 3, y + 6), "B", True, x - 3, y + 6),
+            (lq(x + 6, y - 3), "B", True, x + 6, y - 3),
+        ):
+            Hx[c, q] = 1
+            add("x", c, q, poly, lng, tx, ty)
+        x, y = 2 * i + 1, 2 * j
+        for q, poly, lng, tx, ty in (
+            (lq(x - 1, y), "A", False, x - 1, y),
+            (lq(x + 1, y), "B", False, x + 1, y),
+            (rq(x, y - 1), "A", False, x, y - 1),
+            (rq(x, y + 1), "A", False, x, y + 1),
+            (rq(x - 6, y + 3), "B", True, x - 6, y + 3),
+            (lq(x + 3, y - 6), "B", True, x + 3, y - 6),
+        ):
+            Hz[c, q] = 1
+            add("z", c, q, poly, lng, tx, ty)
+
+    return data, xc, zc, edgemap, Hx, Hz
+
+
+def _bb_gross_cell_shift(ell, m, dx, dy):
+    p = np.zeros(ell * m, dtype=int)
+    for x in range(ell):
+        for y in range(m):
+            p[x * m + y] = ((x + dx) % ell) * m + ((y + dy) % m)
+    return p
+
+
+def _bb_gross_index_maps(hx, hz, ell, m, Hx, Hz):
+    """cascade-index -> reference-index maps for the 3/6 gross-code family.
+
+    cascade's ``H_X = [A|B]`` / ``H_Z = [B^T|A^T]`` presentation and the reference
+    screen-grid presentation are the SAME code related by constant per-sublattice
+    cell translations: L data ``+(0,1)``, R data ``+(2,0)``, Z-checks ``+(2,1)``
+    (X-checks aligned). We rebuild that relabelling and assert the reindexed
+    ``H_X``/``H_Z`` equal the reference verbatim, guaranteeing beliefs stay pinned
+    to the correct qubits while edges inherit the paper's A/B geometry.
+    """
+    lm = ell * m
+    sigma = np.concatenate([
+        _bb_gross_cell_shift(ell, m, 0, 1),
+        _bb_gross_cell_shift(ell, m, 2, 0) + lm,
+    ])  # reference qubit -> cascade qubit
+    pz = _bb_gross_cell_shift(ell, m, 2, 1)  # reference z-check -> cascade z-check
+    if not (np.array_equal(hx[:, sigma], Hx) and np.array_equal(hz[pz][:, sigma], Hz)):
+        raise ValueError("BB gross-code reference embedding isomorphism check failed")
+    return np.argsort(sigma), np.argsort(pz)  # cascade -> reference (qubits, z-checks)
+
+
+def _bb_relay_geometry(geometry) -> dict:
+    """Reference screen-grid BB embedding (arXiv:2308.07915 Fig. 2).
+
+    Cascade's BB codes ARE the standard gross-code family. For the 3/6 family
+    (``A = x^3+y+y^2``, ``B = y^3+x+x^2``) we reproduce the paper /
+    qldpc-bp-dynamics screen-grid layout verbatim: 4 nearest-neighbour bonds + 2
+    long wrap-arounds per weight-6 check, AND the paper's geometric A/B bond
+    convention -- each check has 3 ``A`` and 3 ``B`` bonds, with both long
+    wrap-arounds ``B`` so the 4 nearest neighbours read as 3 ``A`` (dashed) + 1
+    ``B`` (solid). The two presentations are the *same code* up to constant
+    per-sublattice translations; :func:`_bb_gross_index_maps` recovers that
+    relabelling and asserts ``H_X``/``H_Z`` match the reference, so qubit/check
+    INDICES and Tanner membership stay verbatim from this checkpoint and beliefs
+    remain attached to the right qubits -- only positions and per-edge
+    ``poly``/``long`` come from the reference geometry. Other families (e.g.
+    bb288) fall back to the local-embedding heuristic (:func:`_bb_embed_shifts`).
     """
     spec = geometry.spec
     ell, m = int(spec.ell), int(spec.m)
@@ -202,73 +321,115 @@ def _bb_relay_geometry(geometry) -> dict:
     hm = ell * m
     hx = np.asarray(geometry.hx, dtype=np.uint8) & 1
     hz = np.asarray(geometry.hz, dtype=np.uint8) & 1
-    period_x, period_y = 2 * ell, 2 * m
-    aL, aR, aZ = _bb_embed_shifts(hx, hz, ell, m)
 
-    def _cell(q):
-        half, rem = divmod(int(q), hm)
-        x, y = divmod(rem, m)
-        return half, x, y
+    data_qubits, x_stabilizers, z_stabilizers, edges = [], [], [], []
 
-    def _data_xy(q):
-        half, x, y = _cell(q)
-        if half == 0:
-            return (2 * ((x + aL[0]) % ell), 2 * ((y + aL[1]) % m))
-        return (2 * ((x + aR[0]) % ell) + 1, 2 * ((y + aR[1]) % m) + 1)
+    if tuple(spec.a) == _BB_GROSS_A and tuple(spec.b) == _BB_GROSS_B:
+        data_ref, xc_ref, zc_ref, edgemap, Hx, Hz = _bb_ref_embedding(ell, m)
+        q2r, z2r = _bb_gross_index_maps(hx, hz, ell, m, Hx, Hz)
 
-    def _wrap(cx, cy, tx, ty):
-        ex, ey, wx, wy = tx, ty, 0, 0
-        while ex - cx > ell:
-            ex -= period_x
-            wx -= 1
-        while ex - cx < -ell:
-            ex += period_x
-            wx += 1
-        while ey - cy > m:
-            ey -= period_y
-            wy += 1
-        while ey - cy < -m:
-            ey += period_y
-            wy -= 1
-        is_long = (ex - cx) ** 2 + (ey - cy) ** 2 > 2.25
-        return ex, ey, wx, wy, bool(is_long)
+        for q in range(n):
+            rq = int(q2r[q])
+            qx, qy = float(data_ref[rq, 0]), float(data_ref[rq, 1])
+            data_qubits.append({
+                "index": q, "x": qx, "y": qy,
+                "block": "L" if q < hm else "R",
+                "cell_i": int(qx) // 2, "cell_j": int(qy) // 2,
+            })
 
-    data_qubits = []
-    for q in range(n):
-        half, x, y = _cell(q)
-        qx, qy = _data_xy(q)
-        data_qubits.append({
-            "index": q, "x": float(qx), "y": float(qy),
-            "block": "L" if half == 0 else "R", "cell_i": qx // 2, "cell_j": qy // 2,
-        })
+        for r in range(hm):
+            cx, cy = float(xc_ref[r, 0]), float(xc_ref[r, 1])
+            members = [int(j) for j in np.nonzero(hx[r])[0]]
+            x_stabilizers.append({"index": r, "x": cx, "y": cy, "data_qubits": members})
+            for q in members:
+                e = edgemap[("x", r, int(q2r[q]))]
+                edges.append({
+                    "kind": "x", "stab": r, "qubit": q,
+                    "block": "L" if q < hm else "R", "poly": e["poly"],
+                    "x1": e["x1"], "y1": e["y1"], "x2": e["x2"], "y2": e["y2"],
+                    "wrap_x": e["wrap_x"], "wrap_y": e["wrap_y"],
+                    "wrap": bool(e["wrap_x"] or e["wrap_y"]), "long": e["long"],
+                })
+        for r in range(hm):
+            rr = int(z2r[r])
+            cx, cy = float(zc_ref[rr, 0]), float(zc_ref[rr, 1])
+            members = [int(j) for j in np.nonzero(hz[r])[0]]
+            z_stabilizers.append({"index": r, "x": cx, "y": cy, "data_qubits": members})
+            for q in members:
+                e = edgemap[("z", rr, int(q2r[q]))]
+                edges.append({
+                    "kind": "z", "stab": r, "qubit": q,
+                    "block": "L" if q < hm else "R", "poly": e["poly"],
+                    "x1": e["x1"], "y1": e["y1"], "x2": e["x2"], "y2": e["y2"],
+                    "wrap_x": e["wrap_x"], "wrap_y": e["wrap_y"],
+                    "wrap": bool(e["wrap_x"] or e["wrap_y"]), "long": e["long"],
+                })
+    else:
+        period_x, period_y = 2 * ell, 2 * m
+        aL, aR, aZ = _bb_embed_shifts(hx, hz, ell, m)
 
-    x_stabilizers, z_stabilizers, edges = [], [], []
-    for r in range(hm):
-        x, y = divmod(r, m)
-        cx, cy = 2 * x, 2 * y + 1
-        members = [int(j) for j in np.nonzero(hx[r])[0]]
-        x_stabilizers.append({"index": r, "x": float(cx), "y": float(cy), "data_qubits": members})
-        for q in members:
+        def _cell(q):
+            half, rem = divmod(int(q), hm)
+            x, y = divmod(rem, m)
+            return half, x, y
+
+        def _data_xy(q):
+            half, x, y = _cell(q)
+            if half == 0:
+                return (2 * ((x + aL[0]) % ell), 2 * ((y + aL[1]) % m))
+            return (2 * ((x + aR[0]) % ell) + 1, 2 * ((y + aR[1]) % m) + 1)
+
+        def _wrap(cx, cy, tx, ty):
+            ex, ey, wx, wy = tx, ty, 0, 0
+            while ex - cx > ell:
+                ex -= period_x
+                wx -= 1
+            while ex - cx < -ell:
+                ex += period_x
+                wx += 1
+            while ey - cy > m:
+                ey -= period_y
+                wy += 1
+            while ey - cy < -m:
+                ey += period_y
+                wy -= 1
+            is_long = (ex - cx) ** 2 + (ey - cy) ** 2 > 2.25
+            return ex, ey, wx, wy, bool(is_long)
+
+        for q in range(n):
+            half, x, y = _cell(q)
             qx, qy = _data_xy(q)
-            ex, ey, wx, wy, lg = _wrap(cx, cy, qx, qy)
-            blk = "L" if q < hm else "R"
-            edges.append({"kind": "x", "stab": r, "qubit": q, "block": blk,
-                          "poly": "A" if blk == "L" else "B",
-                          "x1": float(cx), "y1": float(cy), "x2": float(ex), "y2": float(ey),
-                          "wrap_x": wx, "wrap_y": wy, "wrap": bool(wx or wy), "long": lg})
-    for r in range(hm):
-        x, y = divmod(r, m)
-        cx, cy = 2 * ((x + aZ[0]) % ell) + 1, 2 * ((y + aZ[1]) % m)
-        members = [int(j) for j in np.nonzero(hz[r])[0]]
-        z_stabilizers.append({"index": r, "x": float(cx), "y": float(cy), "data_qubits": members})
-        for q in members:
-            qx, qy = _data_xy(q)
-            ex, ey, wx, wy, lg = _wrap(cx, cy, qx, qy)
-            blk = "L" if q < hm else "R"
-            edges.append({"kind": "z", "stab": r, "qubit": q, "block": blk,
-                          "poly": "B" if blk == "L" else "A",
-                          "x1": float(cx), "y1": float(cy), "x2": float(ex), "y2": float(ey),
-                          "wrap_x": wx, "wrap_y": wy, "wrap": bool(wx or wy), "long": lg})
+            data_qubits.append({
+                "index": q, "x": float(qx), "y": float(qy),
+                "block": "L" if half == 0 else "R", "cell_i": qx // 2, "cell_j": qy // 2,
+            })
+
+        for r in range(hm):
+            x, y = divmod(r, m)
+            cx, cy = 2 * x, 2 * y + 1
+            members = [int(j) for j in np.nonzero(hx[r])[0]]
+            x_stabilizers.append({"index": r, "x": float(cx), "y": float(cy), "data_qubits": members})
+            for q in members:
+                qx, qy = _data_xy(q)
+                ex, ey, wx, wy, lg = _wrap(cx, cy, qx, qy)
+                blk = "L" if q < hm else "R"
+                edges.append({"kind": "x", "stab": r, "qubit": q, "block": blk,
+                              "poly": "A" if blk == "L" else "B",
+                              "x1": float(cx), "y1": float(cy), "x2": float(ex), "y2": float(ey),
+                              "wrap_x": wx, "wrap_y": wy, "wrap": bool(wx or wy), "long": lg})
+        for r in range(hm):
+            x, y = divmod(r, m)
+            cx, cy = 2 * ((x + aZ[0]) % ell) + 1, 2 * ((y + aZ[1]) % m)
+            members = [int(j) for j in np.nonzero(hz[r])[0]]
+            z_stabilizers.append({"index": r, "x": float(cx), "y": float(cy), "data_qubits": members})
+            for q in members:
+                qx, qy = _data_xy(q)
+                ex, ey, wx, wy, lg = _wrap(cx, cy, qx, qy)
+                blk = "L" if q < hm else "R"
+                edges.append({"kind": "z", "stab": r, "qubit": q, "block": blk,
+                              "poly": "B" if blk == "L" else "A",
+                              "x1": float(cx), "y1": float(cy), "x2": float(ex), "y2": float(ey),
+                              "wrap_x": wx, "wrap_y": wy, "wrap": bool(wx or wy), "long": lg})
 
     return {
         "layout": "bb",
