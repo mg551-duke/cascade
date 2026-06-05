@@ -290,6 +290,27 @@ function drawLattice() {
   else drawSurfaceLattice();
 }
 
+// Pan + wheel-zoom for the lattice. All drawn content lives in one
+// <g class="zoom-root"> that we transform; double-clicking resets the view. The
+// zoom behaviour is created once and reused so it survives lattice re-draws.
+function enableLatticeZoom(root) {
+  const svg = els.lattice;
+  state.zoomRoot = root;
+  if (!state._latticeZoom) {
+    state._latticeZoom = d3
+      .zoom()
+      .scaleExtent([0.5, 18])
+      .on("zoom", (ev) => {
+        if (state.zoomRoot) state.zoomRoot.attr("transform", ev.transform);
+      });
+    svg.on("dblclick.reset", () =>
+      svg.transition().duration(250).call(state._latticeZoom.transform, d3.zoomIdentity)
+    );
+  }
+  svg.call(state._latticeZoom).on("dblclick.zoom", null);
+  svg.call(state._latticeZoom.transform, d3.zoomIdentity);
+}
+
 function drawSurfaceLattice() {
   const svg = els.lattice;
   svg.selectAll("*").remove();
@@ -299,11 +320,12 @@ function drawSurfaceLattice() {
     .concat(state.data.z_stabilizers.map((s) => [s.x, s.y]));
   setViewBox(svg, allPts, 0.9);
 
-  const gPlaq = svg.append("g");
-  const gCent = svg.append("g");
-  const gLog = svg.append("g");
-  const gData = svg.append("g");
-  const gTruth = svg.append("g");
+  const root = svg.append("g").attr("class", "zoom-root");
+  const gPlaq = root.append("g");
+  const gCent = root.append("g");
+  const gLog = root.append("g");
+  const gData = root.append("g");
+  const gTruth = root.append("g");
 
   // plaquettes
   const drawStabs = (list, cls) =>
@@ -367,6 +389,7 @@ function drawSurfaceLattice() {
   applyDepth();
   applySyndrome();
   applyTruth();
+  enableLatticeZoom(root);
 }
 
 // ---- BB checkerboard-torus rendering --------------------------------------- //
@@ -419,21 +442,34 @@ function drawBBLattice() {
   svg.attr("preserveAspectRatio", "xMidYMid meet");
   defineBBMarkers(svg);
 
-  const gEdges = svg.append("g").attr("class", "bb-edges");
-  const gStab = svg.append("g");
-  const gLog = svg.append("g");
-  const gShell = svg.append("g");
-  const gData = svg.append("g");
-  const gTruth = svg.append("g");
+  const root = svg.append("g").attr("class", "zoom-root");
+  const gEdges = root.append("g").attr("class", "bb-edges");
+  const gStab = root.append("g");
+  const gLog = root.append("g");
+  const gShell = root.append("g");
+  const gData = root.append("g");
+  const gTruth = root.append("g");
 
-  // Tanner bonds behind everything (short = solid line, long/wrap = curved stub).
+  // Tanner bonds behind everything. Per-bond opacity is graded by geometric
+  // length: nearest-neighbour bonds stay solid while the far ("3+6", Manhattan-9)
+  // wrap-around bonds fade out, so the local checkerboard reads clearly. Only the
+  // far/long bonds curve out as arrowed stubs.
+  const edgeLen = (e) => Math.hypot(e.x2 - e.x1, e.y2 - e.y1);
+  const lens = edges.map(edgeLen);
+  const lMin = lens.length ? Math.min(...lens) : 0;
+  const lMax = lens.length ? Math.max(...lens) : 1;
+  const edgeOpacity = (e) => {
+    const t = lMax > lMin ? (edgeLen(e) - lMin) / (lMax - lMin) : 0;
+    return 0.1 + 0.52 * Math.pow(1 - t, 1.6);
+  };
   gEdges
     .selectAll("path")
     .data(edges)
     .join("path")
-    .attr("class", (e) => `bb-edge ${e.kind}${e.long ? " long" : ""}${e.wrap ? " wrap" : ""}`)
+    .attr("class", (e) => `bb-edge ${e.kind} ${(e.poly || "").toLowerCase()}${e.long ? " long" : ""}${e.wrap ? " wrap" : ""}`)
     .attr("d", bbEdgePathD)
-    .attr("marker-end", (e) => (e.wrap || e.long ? `url(#bb-arrow-${e.kind})` : null));
+    .style("opacity", edgeOpacity)
+    .attr("marker-end", (e) => (e.long ? `url(#bb-arrow-${e.kind})` : null));
 
   // X/Z check markers: small squares at the interleaved check sites.
   const drawStabs = (list, cls) =>
@@ -469,7 +505,7 @@ function drawBBLattice() {
     .attr("class", (d) => `bb-shell ${d.block === "R" ? "r" : "l"}`)
     .attr("cx", (d) => d.x)
     .attr("cy", (d) => d.y)
-    .attr("r", 0.42);
+    .attr("r", 0.36);
   gData
     .selectAll(null)
     .data(state.data.data_qubits)
@@ -486,6 +522,7 @@ function drawBBLattice() {
   applyDepth();
   applySyndrome();
   applyTruth();
+  enableLatticeZoom(root);
 }
 
 // ---- per-frame updates ----------------------------------------------------- //
@@ -556,8 +593,11 @@ function applyTruth() {
 // X/Y/Z breakdown under the depolarizing channel.
 function renderMarkers() {
   const dep = state.data.noise_channel === "depolarizing";
+  // BB Z-checks render red (toric layout); surface Z-checks are purple. Keep the
+  // legend swatch in sync with whichever layout is shown.
+  const zCls = state.data.layout === "bb" ? "z zbb" : "z";
   const checks =
-    '<span><i class="sw x"></i>X-check</span><span><i class="sw z"></i>Z-check</span>';
+    `<span><i class="sw x"></i>X-check</span><span><i class="sw ${zCls}"></i>Z-check</span>`;
   const err = dep
     ? '<span><i class="sw pz"></i>Z (decoded)</span>' +
       '<span><i class="sw py"></i>Y (both bases)</span>' +
