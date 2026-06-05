@@ -19,6 +19,11 @@ class VisualizationConfig:
     p: Optional[float] = None
     num_samples: int = 8
     seed: int = 0
+    # Error channel for code-capacity sampling. "bitflip" is the native
+    # single-basis channel the decoder is trained on; "depolarizing" samples
+    # correlated X/Y/Z Paulis and feeds the basis-detectable component to the
+    # decoder while recording the full Pauli type per qubit (for XYZ overlays).
+    noise_channel: Literal["bitflip", "depolarizing"] = "bitflip"
 
     # Trace extraction
     layer_selection: Literal["all", "blocks", "every_n", "custom"] = "blocks"

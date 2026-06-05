@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cascade - probe belief on the code embedding</title>
+  <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header>
+    <div class="title-row">
+      <h1>Cascade &middot; probe belief on the code embedding</h1>
+      <span class="pill" id="codePill">&mdash;</span>
+    </div>
+    <p class="subtitle">
+      Post-hoc diagnostic edge-probe belief animated across <strong>network depth</strong>
+      (depth plays the role that the iteration count plays for belief propagation).
+      Arrow keys: &larr;/&rarr; depth, &uarr;/&darr; sample.
+    </p>
+  </header>
+
+  <main>
+    <section class="panel controls">
+      <div class="control">
+        <label for="codeSelect">Code</label>
+        <select id="codeSelect"></select>
+      </div>
+      <div class="control">
+        <label for="pSelect">Noise p</label>
+        <select id="pSelect"></select>
+      </div>
+      <div class="control">
+        <label for="filterSelect">Show</label>
+        <select id="filterSelect">
+          <option value="all">all samples</option>
+          <option value="success">successes</option>
+          <option value="fail">logical errors</option>
+        </select>
+      </div>
+      <div class="control">
+        <label for="expSelect">Sample</label>
+        <div class="sample-nav">
+          <button id="prevBtn" class="nav" title="previous sample">&lsaquo;</button>
+          <select id="expSelect"></select>
+          <button id="nextBtn" class="nav" title="next sample">&rsaquo;</button>
+        </div>
+      </div>
+      <div class="control grow">
+        <label for="depthSlider"><span id="depthLabel">network depth</span>: <span id="depthValue">0</span></label>
+        <input type="range" id="depthSlider" min="0" max="5" value="0" step="1" />
+      </div>
+      <div class="control buttons">
+        <button id="playBtn" class="primary">Play</button>
+        <button id="stepBtn">Step</button>
+      </div>
+      <div class="control toggles">
+        <label class="chk"><input type="checkbox" id="toggleTruth" checked /> mark true error</label>
+        <label class="chk"><input type="checkbox" id="toggleSyndrome" checked /> show syndrome</label>
+      </div>
+    </section>
+
+    <section class="stage">
+      <div class="panel lattice-panel">
+        <div id="markers" class="markers">
+          <span><i class="sw x"></i>X-check</span>
+          <span><i class="sw z"></i>Z-check</span>
+          <span><i class="sw ring"></i>true error</span>
+          <span><i class="sw log"></i>logical rep.</span>
+        </div>
+        <svg id="lattice" preserveAspectRatio="xMidYMid meet"></svg>
+        <div id="legend" class="legend"></div>
+      </div>
+      <aside class="panel side">
+        <p id="narration" class="narration"></p>
+        <div class="status" id="status"></div>
+        <div class="trace-box">
+          <div class="trace-head">
+            <span id="traceTitle">Per-qubit belief vs depth</span>
+          </div>
+          <svg id="tracePlot" preserveAspectRatio="xMidYMid meet"></svg>
+          <p class="hint" id="traceHint">Hover a data qubit to trace its belief across depth.</p>
+        </div>
+        <div class="trace-box">
+          <div class="trace-head">
+            <span id="marginTitle">Belief separation (clean &minus; error) vs depth</span>
+          </div>
+          <svg id="marginPlot" preserveAspectRatio="xMidYMid meet"></svg>
+          <p class="hint" id="marginHint">
+            Diagnostic: mean probe LLR on the true-clean qubits minus the mean on the
+            true-error qubits. Larger = the probe localizes the error more sharply, and
+            it tends to grow with depth. Near zero or negative often coincides with a
+            logical error.
+          </p>
+        </div>
+      </aside>
+    </section>
+
+    <section class="panel warnings">
+      <h2>How to read this (honest semantics)</h2>
+      <ul id="warnings"></ul>
+    </section>
+  </main>
+
+  <div id="tooltip" class="tooltip" style="opacity:0"></div>
+  <script src="app.js"></script>
+</body>
+</html>

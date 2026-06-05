@@ -23,6 +23,7 @@ _SUBMODULES = [
     "export",
     "render_static",
     "viewer_manifest",
+    "belief_site",
     "cli",
 ]
 

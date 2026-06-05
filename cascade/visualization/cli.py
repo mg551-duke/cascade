@@ -188,6 +188,133 @@ def fit_logical_probes_main(argv: Optional[List[str]] = None) -> str:
     return args.output_path
 
 
+def _family_label(payload: dict) -> str:
+    """Human-readable code-family label for the viewer's code dropdown."""
+    layout = payload.get("layout")
+    d = payload.get("distance")
+    n = payload.get("n_data")
+    base = f"BB [[{n},12,{d}]]" if layout == "bb" else f"Surface code d={d}"
+    if payload.get("noise_channel") == "depolarizing":
+        base += " \u00b7 depolarizing"
+    return base
+
+
+def _assemble_belief_site(site_dir: Path, json_path: Path, payload: dict) -> None:
+    """Copy the static belief-web frontend into ``site_dir`` and register the
+    data file in ``data/manifest.json`` for the viewer's code + noise dropdowns.
+
+    Each entry is keyed by ``(family, p)`` so the same code can appear at several
+    physical error rates; the viewer groups by ``family`` for the code selector
+    and exposes the available ``p`` values as a noise-rate selector.
+    """
+    import json
+    import shutil
+
+    frontend = Path(__file__).resolve().parent / "frontend" / "belief_web"
+    site_dir.mkdir(parents=True, exist_ok=True)
+    data_dir = site_dir / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    if frontend.is_dir():
+        for name in ("index.html", "app.js", "styles.css"):
+            src = frontend / name
+            if src.is_file():
+                shutil.copy2(src, site_dir / name)
+    dest = data_dir / json_path.name
+    if dest.resolve() != json_path.resolve():
+        shutil.copy2(json_path, dest)
+    manifest_path = data_dir / "manifest.json"
+    manifest = {"codes": []}
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text())
+        except Exception:
+            manifest = {"codes": []}
+    p = float(payload.get("prior_error_rate") or 0.0)
+    # Normalize: bit-flip payloads carry noise_channel=None (key present), so a
+    # plain .get(..., "bitflip") would leak None into the family key.
+    noise = payload.get("noise_channel") or "bitflip"
+    family = f"{payload['code']}::{noise}"
+    entry = {
+        "id": f"{family}@p={p:.3f}",
+        "family": family,
+        "family_label": _family_label(payload),
+        "layout": payload.get("layout"),
+        "distance": payload.get("distance"),
+        "noise_channel": noise,
+        "p": p,
+        "label": payload["label"],
+        "file": json_path.name,
+    }
+    manifest["codes"] = [c for c in manifest.get("codes", []) if c.get("id") != entry["id"]] + [entry]
+    # Stable ordering: surface before bb, bit-flip before depolarizing, then by
+    # distance, then by p.
+    def _sort_key(c):
+        return (
+            0 if c.get("layout") != "bb" else 1,
+            1 if c.get("noise_channel") == "depolarizing" else 0,
+            c.get("distance") or 0,
+            c.get("p") or 0.0,
+        )
+
+    manifest["codes"] = sorted(manifest["codes"], key=_sort_key)
+    manifest_path.write_text(json.dumps(manifest, indent=2))
+
+
+def build_belief_site_main(argv: Optional[List[str]] = None) -> str:
+    """Build a relay-style "belief on the embedding" data file (and optional
+    static site) animating the post-hoc edge-probe belief over network depth."""
+    from .belief_site import build_belief_data, check_relay_schema, write_belief_data
+
+    parser = argparse.ArgumentParser(
+        description="Build a relay-style belief-on-embedding data file from a Cascade checkpoint + frozen edge probe."
+    )
+    parser.add_argument("--checkpoint", required=True)
+    parser.add_argument("--code-id", required=True)
+    parser.add_argument("--edge-probe", required=True, help="Path to a frozen edge probe (cascade_fit_edge_probe.py).")
+    parser.add_argument("--output", required=True, help="Output JSON path for the relay-schema payload.")
+    parser.add_argument("--code-family", choices=["surface", "bb"], default="surface")
+    parser.add_argument(
+        "--noise-channel",
+        choices=["bitflip", "depolarizing"],
+        default="bitflip",
+        help="Code-capacity error channel. 'depolarizing' (BB only) samples X/Y/Z "
+        "and decodes the basis-detectable component, with per-qubit Pauli overlays.",
+    )
+    parser.add_argument("--p", type=float, default=None)
+    parser.add_argument("--num-samples", type=int, default=12)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--device", default="auto")
+    parser.add_argument("--no-ema", action="store_true")
+    parser.add_argument("--site-dir", default=None, help="If set, assemble a static viewer site here (frontend + data/).")
+    args = parser.parse_args(argv)
+
+    payload = build_belief_data(
+        checkpoint_path=args.checkpoint,
+        code_id=args.code_id,
+        edge_probe_path=args.edge_probe,
+        code_family=args.code_family,
+        p=args.p,
+        num_samples=args.num_samples,
+        seed=args.seed,
+        device=args.device,
+        use_ema=not args.no_ema,
+        noise_channel=args.noise_channel,
+    )
+    check_relay_schema(payload)
+    out_path = write_belief_data(payload, args.output)
+    n_succ = sum(1 for e in payload["experiments"] if e["outcome"] == "success")
+    n_exp = len(payload["experiments"])
+    print(
+        f"Wrote belief site data -> {out_path}\n"
+        f"  code={payload['code']} layout={payload['layout']} n_data={payload['n_data']} "
+        f"depth-frames={payload['max_iter'] + 1} experiments={n_exp} (success={n_succ})"
+    )
+    if args.site_dir:
+        _assemble_belief_site(Path(args.site_dir), Path(out_path), payload)
+        print(f"  assembled static viewer -> {args.site_dir}")
+    return str(out_path)
+
+
 def fit_edge_probe_main(argv: Optional[List[str]] = None) -> str:
     from .config import ProbeTrainingConfig
     from .edge_probe import fit_edge_probes

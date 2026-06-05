@@ -42,6 +42,38 @@ def edge_problem_matrices(source, config):
     raise ValueError(f"edge probe unsupported for code_family={config.model.code_family!r}")
 
 
+def edge_detector_sites(source, config) -> np.ndarray:
+    """Detector-node coordinates (in check-row order) for the edge problem.
+
+    The edge probe pools hidden states at the syndrome-check nodes via the
+    ``[num_data, num_checks]`` incidence, so the gathered nodes must be exactly
+    the ``num_checks`` checks of the active basis, ordered to match the check
+    matrix rows.
+
+    * Surface: the geometry's native ``detector_sites`` (``[D, ndim]``) already
+      follows check order.
+    * BB code-capacity: ``detector_coords`` enumerates *both* check planes
+      (``2 * ell * m`` nodes), but only one plane carries the syndrome. Select
+      that plane's ``ell * m`` nodes in ``H`` row order -- check ``r`` lives at
+      grid cell ``(r // m, r % m)`` of the final round (plane ``1`` = ``H_X`` for
+      a ``z``-basis task, plane ``0`` = ``H_Z`` otherwise) -- so the node count
+      and order line up with the incidence columns.
+    """
+    geom = source.geometry
+    if config.model.code_family == "bb":
+        spec = geom.spec
+        m = int(spec.m)
+        rounds = int(getattr(geom, "rounds", 1) or 1)
+        t_last = max(0, rounds - 1)
+        plane = 1 if config.model.task_basis == "z" else 0
+        num_checks = int(spec.num_checks)
+        return np.array(
+            [(t_last, plane, r // m, r % m) for r in range(num_checks)],
+            dtype=np.int64,
+        )
+    return np.asarray(geom.detector_sites, dtype=np.int64)
+
+
 def build_incidence(check_matrix: np.ndarray) -> np.ndarray:
     """Row-normalised data->check incidence ``A[q, c]`` (mean-pool weights)."""
     h = (np.asarray(check_matrix, dtype=np.uint8) & 1).astype(np.float32)
@@ -155,7 +187,7 @@ class EdgeProbe:
             heads[int(layer)] = head
         probe = cls(heads, blob["in_features"], blob["check_matrix"], blob.get("meta"))
         if extractor is not None:
-            probe.bind(extractor.geometry_dict()["detector_sites"], extractor.device)
+            probe.bind(edge_detector_sites(extractor.source, extractor.config), extractor.device)
         return probe
 
 
@@ -204,9 +236,9 @@ def fit_edge_probes(cfg: ProbeTrainingConfig) -> EdgeProbe:
     incidence = build_incidence(check_matrix)
     incidence_t = torch.as_tensor(incidence, dtype=torch.float32, device=device)
 
-    # detector_sites in check order (node i <-> check i).
-    geom = source.geometry
-    detector_sites = np.asarray(geom.detector_sites, dtype=np.int64)
+    # detector_sites in check order (node i <-> check i); BB selects the active
+    # syndrome plane so the node count matches the incidence columns.
+    detector_sites = edge_detector_sites(source, config)
     sites_t = torch.as_tensor(detector_sites, device=device)
 
     num_layers = len(list(model.blocks)) + 1

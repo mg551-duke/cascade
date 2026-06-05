@@ -98,6 +98,9 @@ class CascadeTraceExtractor:
         self.logical_probe = None  # populated by attach_logical_probe (M4)
         self.edge_probe = None  # populated by attach_edge_probe (M6)
         self._missing: List[str] = []
+        # Per-qubit Pauli type (0=I,1=X,2=Y,3=Z) for the most recent depolarizing
+        # draw; None for the native bit-flip channel.
+        self._last_pauli: Optional[np.ndarray] = None
 
     # -- sampling ---------------------------------------------------------- #
     def _p(self) -> Optional[float]:
@@ -105,14 +108,57 @@ class CascadeTraceExtractor:
             return float(self.viz.p)
         return float(self.config.noise.p)
 
+    def _draw_depolarizing_bb(self, n: int) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Sample a depolarizing (correlated X/Y/Z) code-capacity batch for a BB
+        code and return ``(syndrome, labels, detectable_component)``.
+
+        Each qubit is I w.p. 1-p, else X/Y/Z each w.p. p/3. The basis-z decoder
+        detects the Z-component (Y or Z) via the X-checks; the basis-x decoder
+        detects the X-component (X or Y). The full Pauli type is stashed in
+        ``self._last_pauli`` so the viewer can overlay which true errors are
+        basis-visible (decoded) versus basis-invisible (handled by the other
+        basis), and which are Y (correlated across both bases)."""
+        from cascade.bb import gf2_vector_matmul
+
+        task = self.source.task
+        geom = task.geometry
+        basis = getattr(task, "basis", "z")
+        nq = int(geom.spec.n)
+        p = float(self._p() or 0.0)
+        rng = getattr(task, "rng", None) or np.random.default_rng(self.viz.seed)
+        hit = rng.random((n, nq)) < p
+        which = rng.integers(1, 4, size=(n, nq))  # 1=X, 2=Y, 3=Z
+        pauli = np.where(hit, which, 0).astype(np.uint8)
+        if basis == "z":
+            detectable = ((pauli == 2) | (pauli == 3)).astype(np.uint8)  # Y or Z
+            syndrome = gf2_vector_matmul(detectable, geom.hx)
+            labels = gf2_vector_matmul(detectable, geom.logicals.logical_x)
+        else:
+            detectable = ((pauli == 1) | (pauli == 2)).astype(np.uint8)  # X or Y
+            syndrome = gf2_vector_matmul(detectable, geom.hz)
+            labels = gf2_vector_matmul(detectable, geom.logicals.logical_z)
+        self._last_pauli = pauli
+        return (
+            np.asarray(syndrome, dtype=bool),
+            np.asarray(labels, dtype=bool),
+            detectable.astype(bool),
+        )
+
     def draw_samples(self, n: int) -> Tuple[np.ndarray, Optional[np.ndarray], Optional[np.ndarray]]:
         """Return (syndrome_bits [n, D], observables_true [n, O] | None, true_error | None)."""
+        self._last_pauli = None
         if self.viz.sample_source == "npz" and self.viz.sample_path:
             data = np.load(self.viz.sample_path, allow_pickle=True)
             syndrome = np.asarray(data["syndrome"], dtype=bool)[:n]
             obs = np.asarray(data["observables_true"], dtype=bool)[:n] if "observables_true" in data else None
             err = np.asarray(data["true_error"], dtype=bool)[:n] if "true_error" in data else None
             return syndrome, obs, err
+        if self.viz.noise_channel == "depolarizing":
+            if self.code_family != "bb":
+                raise NotImplementedError(
+                    "depolarizing belief sampling is currently implemented for BB codes only"
+                )
+            return self._draw_depolarizing_bb(n)
         task = self.source.task
         out = task.sample(n, self._p())
         if len(out) == 3:  # code-capacity: (syndrome, labels, errors)
@@ -237,6 +283,7 @@ class CascadeTraceExtractor:
             self.calibrate()
         n = self.viz.num_samples
         syndrome, obs_true, true_error = self.draw_samples(n)
+        pauli_types = self._last_pauli  # [n, n_data] of 0/1/2/3 for depolarizing, else None
         x = self._tensorize(syndrome)
 
         with BlockActivationCapture(self.model) as cap:
@@ -313,7 +360,9 @@ class CascadeTraceExtractor:
             except Exception:
                 self._missing.append("edge_probe")
             if edge_probe is not None:
-                edge_probe.bind(detector_sites, self.device)
+                from .edge_probe import edge_detector_sites
+
+                edge_probe.bind(edge_detector_sites(self.source, self.config), self.device)
                 for layer in self.selected:
                     if layer < len(hidden_torch):
                         ep = edge_probe.edge_probs_for_layer(layer, hidden_torch[layer])
@@ -419,6 +468,7 @@ class CascadeTraceExtractor:
                 "logits_final": final_logits[i].astype(np.float32),
                 "probs_final": final_probs[i].astype(np.float32),
                 "true_error": None if true_error is None else true_error[i].astype(np.uint8),
+                "pauli_types": None if pauli_types is None else pauli_types[i].astype(np.uint8),
                 "base_recovery": None if base_rec is None else base_rec[i].astype(np.uint8),
                 "representative_recovery_final": None if rep_final is None else rep_final[i].astype(np.uint8),
                 "predicted_logical_representative": None if rep_logical is None else rep_logical[i].astype(np.uint8),
