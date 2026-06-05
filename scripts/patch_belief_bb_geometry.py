@@ -96,7 +96,10 @@ def main() -> int:
             path.write_text(json.dumps(payload, separators=(",", ":")))
 
     if args.apply and ok:
-        print(f"\nApplied clean embedding to {len(files)} BB JSONs.")
+        from cascade.visualization.belief_site import stamp_site_assets
+
+        stamp_site_assets(DATA_DIR.parent)
+        print(f"\nApplied clean embedding to {len(files)} BB JSONs; refreshed cache-bust version.")
     elif not args.apply:
         print("\nDry-run only. Re-run with --apply to rewrite.")
     return 0 if ok else 2

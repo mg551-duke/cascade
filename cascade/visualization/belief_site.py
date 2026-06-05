@@ -19,7 +19,9 @@ No Cascade weights are trained or modified here.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -717,3 +719,52 @@ def write_belief_data(payload: dict, out_path: str | Path) -> Path:
     with open(out_path, "w") as fh:
         json.dump(payload, fh, separators=(",", ":"))
     return out_path
+
+
+def _data_dir_version(data_dir: Path) -> str:
+    """Short content signature over every data JSON (excluding the manifest).
+
+    Changes iff any data payload changes, so it can drive a cache-busting ``?v=``
+    token on the per-sample fetches without re-downloading unchanged files.
+    """
+    h = hashlib.md5()
+    for p in sorted(Path(data_dir).glob("*.json")):
+        if p.name == "manifest.json":
+            continue
+        h.update(p.name.encode())
+        h.update(hashlib.md5(p.read_bytes()).digest())
+    return h.hexdigest()[:10]
+
+
+def stamp_site_assets(site_dir: str | Path) -> None:
+    """Make the built site cache-safe: never serve a stale asset after a rebuild.
+
+    Writes a content ``version`` into ``data/manifest.json`` (the viewer appends it
+    as ``?v=`` to per-sample fetches; the manifest itself is fetched ``no-store``)
+    and appends each asset's content hash to the ``styles.css`` / ``app.js``
+    references in ``index.html``. Idempotent: re-running replaces existing tokens.
+    """
+    site_dir = Path(site_dir)
+    data_dir = site_dir / "data"
+    manifest_path = data_dir / "manifest.json"
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text())
+        except Exception:
+            manifest = None
+        if isinstance(manifest, dict):
+            manifest["version"] = _data_dir_version(data_dir)
+            manifest_path.write_text(json.dumps(manifest, indent=2))
+
+    index_path = site_dir / "index.html"
+    if index_path.is_file():
+        html = index_path.read_text()
+        for asset in ("styles.css", "app.js"):
+            asset_path = site_dir / asset
+            if not asset_path.is_file():
+                continue
+            sig = hashlib.md5(asset_path.read_bytes()).hexdigest()[:10]
+            html = re.sub(
+                rf"{re.escape(asset)}(\?v=[0-9a-f]+)?", f"{asset}?v={sig}", html
+            )
+        index_path.write_text(html)

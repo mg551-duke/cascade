@@ -7,6 +7,7 @@ build on a tiny surface-d3 checkpoint + frozen edge probe (relay-schema parity).
 """
 
 import json
+import math
 import types
 
 import numpy as np
@@ -25,6 +26,11 @@ from qldpc_bench.decoders.cascade_visualization.belief_site import (
     belief_to_llr,
     build_belief_data,
     check_relay_schema,
+    stamp_site_assets,
+    _BB_GROSS_A,
+    _BB_GROSS_B,
+    _bb_gross_index_maps,
+    _bb_ref_embedding,
     _bb_relay_geometry,
     _experiment_from_trace,
     _logical_support,
@@ -228,6 +234,89 @@ def test_bb_relay_geometry_matches_parity_and_torus():
     for key in ("logical_x_support", "logical_z_support"):
         assert geo[key]
         assert all(0 <= j < 72 for j in geo[key])
+
+
+# --------------------------------------------------------------------------- #
+# BB gross-code A/B bond convention + index isomorphism (no training)
+# --------------------------------------------------------------------------- #
+def test_bb_gross_ab_convention_three_dashed_one_solid():
+    """Paper geometric A/B convention (arXiv:2308.07915 Fig. 2): each weight-6
+    check carries 3 A + 3 B bonds with BOTH long wrap-arounds B, so the 4 nearest
+    neighbours render as 3 A (dashed) + 1 B (solid). Regression guard for the
+    gross 3/6 family (bb72, bb144).
+    """
+    for name in ("bb72", "bb144_gross"):
+        g = BBCodeGeometry.from_spec(name)
+        assert tuple(g.spec.a) == _BB_GROSS_A and tuple(g.spec.b) == _BB_GROSS_B
+        geo = _bb_relay_geometry(g)
+        by_check: dict = {}
+        for e in geo["embedding_edges"]:
+            by_check.setdefault((e["kind"], e["stab"]), []).append(e)
+        assert len(by_check) == geo["n_x_stab"] + geo["n_z_stab"]
+        for (kind, r), es in by_check.items():
+            assert len(es) == 6, f"{name} {kind}-check {r}: weight {len(es)} != 6"
+            nn = [e for e in es if not e["long"]]
+            lg = [e for e in es if e["long"]]
+            assert len(nn) == 4 and len(lg) == 2
+            nnA = sum(1 for e in nn if e["poly"] == "A")
+            nnB = sum(1 for e in nn if e["poly"] == "B")
+            assert (nnA, nnB) == (3, 1), f"{name} {kind}-check {r}: NN (A,B)={(nnA, nnB)}"
+            assert all(e["poly"] == "B" for e in lg), "both long wrap-arounds must be B"
+            # geometry: NN bonds are unit-length, long wrap-arounds are longer.
+            for e in nn:
+                d = math.hypot(e["x2"] - e["x1"], e["y2"] - e["y1"])
+                assert math.isclose(d, 1.0, abs_tol=1e-6), f"NN bond length {d} != 1"
+            for e in lg:
+                assert math.hypot(e["x2"] - e["x1"], e["y2"] - e["y1"]) > 2.0
+
+
+def test_bb_gross_index_isomorphism_is_validated_permutation():
+    """cascade's [A|B] presentation and the reference screen-grid embedding are the
+    SAME code; _bb_gross_index_maps asserts H_X/H_Z match the reference and returns
+    the cascade->reference relabelling, which must be a permutation of the qubits
+    (so membership/beliefs stay pinned while edges inherit the paper geometry).
+    """
+    for name in ("bb72", "bb144_gross"):
+        g = BBCodeGeometry.from_spec(name)
+        ell, m = int(g.spec.ell), int(g.spec.m)
+        hx = np.asarray(g.hx, dtype=np.uint8) & 1
+        hz = np.asarray(g.hz, dtype=np.uint8) & 1
+        _, _, _, _, Hx, Hz = _bb_ref_embedding(ell, m)
+        q2r, z2r = _bb_gross_index_maps(hx, hz, ell, m, Hx, Hz)  # raises if not isomorphic
+        assert sorted(int(v) for v in q2r) == list(range(hx.shape[1]))
+        assert sorted(int(v) for v in z2r) == list(range(hz.shape[0]))
+
+
+# --------------------------------------------------------------------------- #
+# Cache-busting: content version into manifest + ?v= asset hashes (no training)
+# --------------------------------------------------------------------------- #
+def test_stamp_site_assets_versions_manifest_and_assets(tmp_path):
+    site = tmp_path / "site"
+    data = site / "data"
+    data.mkdir(parents=True)
+    (site / "index.html").write_text(
+        '<link rel="stylesheet" href="styles.css" />\n<script src="app.js"></script>'
+    )
+    (site / "styles.css").write_text(".a{color:red}")
+    (site / "app.js").write_text("console.log(1)")
+    (data / "manifest.json").write_text(json.dumps({"codes": []}))
+    (data / "bb72_p050.json").write_text(json.dumps({"x": 1}))
+
+    stamp_site_assets(site)
+    v1 = json.loads((data / "manifest.json").read_text())["version"]
+    assert v1  # non-empty content signature
+    html = (site / "index.html").read_text()
+    assert "styles.css?v=" in html and "app.js?v=" in html
+
+    # idempotent: identical content -> identical version, no duplicate ?v= tokens.
+    stamp_site_assets(site)
+    assert json.loads((data / "manifest.json").read_text())["version"] == v1
+    assert (site / "index.html").read_text().count("?v=") == 2
+
+    # changing a data payload changes the version (cache-bust fires).
+    (data / "bb72_p050.json").write_text(json.dumps({"x": 2}))
+    stamp_site_assets(site)
+    assert json.loads((data / "manifest.json").read_text())["version"] != v1
 
 
 # --------------------------------------------------------------------------- #

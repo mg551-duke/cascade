@@ -259,6 +259,10 @@ def _assemble_belief_site(site_dir: Path, json_path: Path, payload: dict) -> Non
     manifest["codes"] = sorted(manifest["codes"], key=_sort_key)
     manifest_path.write_text(json.dumps(manifest, indent=2))
 
+    from .belief_site import stamp_site_assets
+
+    stamp_site_assets(site_dir)
+
 
 def build_belief_site_main(argv: Optional[List[str]] = None) -> str:
     """Build a relay-style "belief on the embedding" data file (and optional

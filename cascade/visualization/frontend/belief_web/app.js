@@ -11,6 +11,7 @@ const DEFAULT_DOMAIN = 4.0;
 
 const state = {
   manifest: null,
+  dataVersion: "",
   families: null,
   familyIdx: 0,
   pIdx: 0,
@@ -72,8 +73,11 @@ function dataCoords() {
 // rates p. Group entries by family for the code selector and expose the
 // available p values as a separate noise-rate selector.
 async function boot() {
-  const manifest = await fetch("data/manifest.json").then((r) => r.json());
+  // Manifest is fetched no-store so its content version is always current; that
+  // version then cache-busts the (immutable-per-build) data files via ?v=.
+  const manifest = await fetch("data/manifest.json", { cache: "no-store" }).then((r) => r.json());
   state.manifest = manifest;
+  state.dataVersion = manifest.version || "";
   const byFamily = new Map();
   manifest.codes.forEach((c) => {
     const key = c.family || c.id;
@@ -140,7 +144,8 @@ async function loadCode(idx) {
 }
 
 async function loadEntry(entry) {
-  state.data = await fetch("data/" + entry.file).then((r) => r.json());
+  const bust = state.dataVersion ? "?v=" + state.dataVersion : "";
+  state.data = await fetch("data/" + entry.file + bust).then((r) => r.json());
   state.domain = state.data.color_domain || DEFAULT_DOMAIN;
   state.expIdx = 0;
   state.depth = 0;
@@ -227,10 +232,17 @@ function renderNarration() {
     const nx = (ps.x || []).length;
     const ny = (ps.y || []).length;
     const nz = (ps.z || []).length;
-    const inv = state.data.syndrome_basis === "z" ? "Z" : "X"; // basis-invisible letter
+    // The shown single-basis syndrome detects one Pauli component; Y carries
+    // both. X-checks (basis "x") see Z and are blind to X; Z-checks mirror that.
+    // Keep both the letters AND the counts consistent with the basis on screen.
+    const basisZ = state.data.syndrome_basis === "z";
+    const decLetter = basisZ ? "X" : "Z";
+    const decCount = basisZ ? nx : nz;
+    const invLetter = basisZ ? "Z" : "X";
+    const invCount = basisZ ? nz : nx;
     depolNote =
-      ` Depolarizing draw: <strong>${nz}</strong> Z + <strong>${ny}</strong> Y (both bases) ` +
-      `decoded here, <strong>${nx}</strong> ${inv} invisible to this basis.`;
+      ` Depolarizing draw: <strong>${decCount}</strong> ${decLetter} + <strong>${ny}</strong> Y (both bases) ` +
+      `decoded here, <strong>${invCount}</strong> ${invLetter} invisible to this basis.`;
   }
   els.narration.innerHTML =
     `<strong>Sample #${state.expIdx}</strong>: weight-${exp.weight} error producing ` +
@@ -598,12 +610,30 @@ function renderMarkers() {
   const zCls = state.data.layout === "bb" ? "z zbb" : "z";
   const checks =
     `<span><i class="sw x"></i>X-check</span><span><i class="sw ${zCls}"></i>Z-check</span>`;
-  const err = dep
-    ? '<span><i class="sw pz"></i>Z (decoded)</span>' +
-      '<span><i class="sw py"></i>Y (both bases)</span>' +
-      '<span><i class="sw px"></i>X (invisible here)</span>'
-    : '<span><i class="sw ring"></i>true error</span>';
-  els.markers.innerHTML = checks + err + '<span><i class="sw log"></i>logical rep.</span>';
+  let err;
+  if (dep) {
+    // Which Pauli the shown single-basis syndrome can / cannot see. X-checks
+    // (basis "x") detect the Z-component: Z decoded, X invisible; Z-checks are
+    // the mirror. Y carries both components, so it is seen in both bases. The
+    // swatch colour follows the Pauli letter, matching the lattice rings.
+    const basisZ = state.data.syndrome_basis === "z";
+    const dec = basisZ ? "X" : "Z";
+    const inv = basisZ ? "Z" : "X";
+    const shown = basisZ ? "Z-checks" : "X-checks";
+    const conj = basisZ ? "X-checks" : "Z-checks";
+    const tDec = `${dec} error: flips the ${shown} shown here, so this single-basis pass detects and corrects it.`;
+    const tY = "Y = X\u00b7Z: carries both an X- and a Z-component, so it is detected in this basis and in the conjugate one.";
+    const tInv = `${inv} error: commutes with the ${shown} shown, so it produces NO syndrome in this basis. The error is still there \u2014 it is invisible to this pass and is handled by the conjugate ${conj} decoder.`;
+    err =
+      `<span title="${tDec}"><i class="sw p${dec.toLowerCase()}"></i>${dec} (decoded)</span>` +
+      `<span title="${tY}"><i class="sw py"></i>Y (both bases)</span>` +
+      `<span title="${tInv}"><i class="sw p${inv.toLowerCase()}"></i>${inv} (invisible here)</span>`;
+  } else {
+    err = '<span title="The actual injected error on this data qubit."><i class="sw ring"></i>true error</span>';
+  }
+  els.markers.innerHTML =
+    checks + err +
+    '<span title="A minimum-weight representative of the logical operator the decoder must protect."><i class="sw log"></i>logical rep.</span>';
 }
 
 // ---- trace plot ------------------------------------------------------------ //
