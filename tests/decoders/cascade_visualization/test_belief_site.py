@@ -35,6 +35,7 @@ from qldpc_bench.decoders.cascade_visualization.belief_site import (
     _experiment_from_trace,
     _logical_support,
     _min_weight_logical_supports,
+    _symplectic_dual,
 )
 from qldpc_bench.decoders.cascade.geometry import gf2_rank
 from qldpc_bench.decoders.cascade_visualization.cli import _assemble_belief_site
@@ -227,6 +228,51 @@ def test_min_weight_logical_supports_valid_and_at_distance():
     assert min(weights) == g.spec.expected_d == 6
     # never heavier than the raw basis rows
     assert max(weights) <= int(lx.sum(axis=1).max())
+
+
+def test_observable_dual_basis_is_canonical_and_survives_reduction():
+    # The exported X- and Z-logical representatives must form a canonical
+    # symplectic dual pair so the viewer can show "anticommute with self, commute
+    # with others": X_i . Z_j == delta_ij. Because the raw CSS quotient bases are
+    # NOT diagonal, the Z basis is realigned via _symplectic_dual, and the
+    # diagonal property must survive the min-weight reduction of both bases.
+    for spec in ("bb72", "bb144_gross"):
+        g = BBCodeGeometry.from_spec(spec)
+        hx = np.asarray(g.hx, np.uint8) & 1
+        hz = np.asarray(g.hz, np.uint8) & 1
+        lx = np.asarray(g.logicals.logical_x, np.uint8) & 1
+        lz = np.asarray(g.logicals.logical_z, np.uint8) & 1
+        k = g.logicals.k
+        eye = np.eye(k, dtype=np.uint8)
+
+        # Raw bases are a valid but non-canonical pairing.
+        assert not np.array_equal((lx @ lz.T) & 1, eye)
+
+        lz_dual = _symplectic_dual(lx, lz)
+        assert np.array_equal((lx @ lz_dual.T) & 1, eye)          # canonical dual
+        assert not ((hx @ lz_dual.T) & 1).any()                    # valid Z-logicals
+        # dual rows live in the original Z-logical span (no stabiliser leakage)
+        assert gf2_rank(np.vstack([lz, lz_dual])) == gf2_rank(lz)
+
+        sup_x = _min_weight_logical_supports(lx, hz, lz, hx)
+        sup_z = _min_weight_logical_supports(lz_dual, hx, lx, hz)
+        assert len(sup_x) == len(sup_z) == k
+
+        # Overlap-parity matrix of the reduced supports must be the identity.
+        parity = np.zeros((k, k), dtype=np.uint8)
+        for i, sx in enumerate(sup_x):
+            sx_set = set(sx)
+            for j, sz in enumerate(sup_z):
+                parity[i, j] = len(sx_set.intersection(sz)) & 1
+        assert np.array_equal(parity, eye)
+
+        # Reduced Z reps are valid Z-logicals at distance, like the X reps.
+        for sup in sup_z:
+            r = np.zeros(g.spec.n, np.uint8)
+            r[sup] = 1
+            assert not ((hx @ r) % 2).any()
+            assert int(r.sum()) >= g.spec.expected_d
+        assert min(len(s) for s in sup_z) == g.spec.expected_d
 
 
 # --------------------------------------------------------------------------- #

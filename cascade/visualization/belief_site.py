@@ -215,6 +215,44 @@ def _min_weight_logical_supports(
     return supports
 
 
+def _gf2_inverse(mat: np.ndarray) -> np.ndarray:
+    """Inverse of a full-rank square GF(2) matrix via Gauss-Jordan elimination."""
+    a = np.asarray(mat, np.uint8) & 1
+    k = a.shape[0]
+    aug = np.concatenate([a, np.eye(k, dtype=np.uint8)], axis=1)
+    r = 0
+    for c in range(k):
+        piv = next((i for i in range(r, k) if aug[i, c]), None)
+        if piv is None:
+            raise ValueError("matrix is singular over GF(2)")
+        if piv != r:
+            aug[[r, piv]] = aug[[piv, r]]
+        for i in range(k):
+            if i != r and aug[i, c]:
+                aug[i] ^= aug[r]
+        r += 1
+    return aug[:, k:]
+
+
+def _symplectic_dual(L_primary: np.ndarray, L_conj: np.ndarray) -> np.ndarray:
+    """Recombine the conjugate logical basis into the symplectic dual of the
+    primary basis: return ``D`` with ``L_primary @ D.T == I`` (mod 2).
+
+    CSS quotient bases (``css_logical_operators``) pick X- and Z-logical
+    representatives independently, so ``L_primary @ L_conj.T`` is invertible but
+    generally NOT the identity -- i.e. ``logical_x[i]`` does not cleanly pair with
+    ``logical_z[i]``. Each row of ``D`` is a GF(2) combination of ``L_conj`` rows
+    (hence still a valid conjugate-type logical), chosen so observable ``i``'s
+    primary and dual representatives anticommute with each other and commute with
+    every other observable. The symplectic product is invariant under adding
+    stabilisers, so this diagonal pairing survives the min-weight reduction.
+    """
+    Lp = np.asarray(L_primary, np.uint8) & 1
+    Lc = np.asarray(L_conj, np.uint8) & 1
+    gram = (Lp @ Lc.T) & 1                 # k x k, invertible for a CSS basis
+    return (_gf2_inverse(gram.T) @ Lc) & 1  # so that Lp @ D.T == I (mod 2)
+
+
 def _bb_embed_shifts(hx, hz, ell, m):
     """Per-sublattice integer cell-shifts ``(aL, aR, aZ)`` that make a BB code's
     Tanner bonds maximally local on the ``(2l) x (2m)`` checkerboard torus.
@@ -719,18 +757,28 @@ def build_belief_data(
         _hz = np.asarray(gsrc.hz, np.uint8) & 1
         _lx = np.asarray(gsrc.logicals.logical_x, np.uint8) & 1
         _lz = np.asarray(gsrc.logicals.logical_z, np.uint8) & 1
-        if _task_basis == "z":
-            observable_supports = _min_weight_logical_supports(_lx, _hz, _lz, _hx)
-            observable_basis = "x"
-        else:
-            observable_supports = _min_weight_logical_supports(_lz, _hx, _lx, _hz)
-            observable_basis = "z"
+        # Expose BOTH bases as a canonical symplectic dual pair so the viewer can
+        # show, per observable i, an X-logical and a Z-logical that anticommute
+        # with each other (odd overlap) and commute with every other observable
+        # (even overlap). The conjugate basis is realigned via _symplectic_dual;
+        # both are reduced toward minimum weight (overlap parity is preserved).
+        _lz_dual = _symplectic_dual(_lx, _lz)  # Z aligned so _lx @ _lz_dual.T == I
+        observable_supports_x = _min_weight_logical_supports(_lx, _hz, _lz, _hx)
+        observable_supports_z = _min_weight_logical_supports(_lz_dual, _hx, _lx, _hz)
+        # Primary basis = the one the task's observables are read in.
+        observable_basis = "x" if _task_basis == "z" else "z"
+        observable_supports = (
+            observable_supports_x if observable_basis == "x" else observable_supports_z
+        )
     else:
         code = extractor.source.task.code
         geom = _surface_relay_geometry(code)
         syndrome_basis = _syndrome_basis(extractor.source.task, code)
-        # Surface memory has a single logical observable; reuse its representative.
-        observable_supports = [list(geom.get("logical_x_support", []))]
+        # Surface memory has a single logical observable; its X and Z canonical
+        # representatives anticommute (odd overlap) by construction.
+        observable_supports_x = [list(geom.get("logical_x_support", []))]
+        observable_supports_z = [list(geom.get("logical_z_support", []))]
+        observable_supports = observable_supports_x
         observable_basis = "x"
     n_layers = len(traces[0].layers)
     p_eff = float(viz.p) if viz.p is not None else float(extractor.config.noise.p)
@@ -804,6 +852,8 @@ def build_belief_data(
         "is_cascade": True,
         "syndrome_basis": syndrome_basis,
         "observable_supports": observable_supports,
+        "observable_supports_x": observable_supports_x,
+        "observable_supports_z": observable_supports_z,
         "observable_basis": observable_basis,
         "logical_evidence_label": "final readout applied to intermediate representation",
         "checkpoint_path": str(checkpoint_path),

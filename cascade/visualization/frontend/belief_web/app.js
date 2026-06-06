@@ -33,6 +33,8 @@ const state = {
   demoMode: readStoredDemoMode(),
   inspectTarget: null,
   selectedObs: 0,
+  selectedObsZ: 0,
+  logicalBasis: "", // "x" | "z" | "both"; "" defers to payload's primary basis
 };
 
 const els = {
@@ -100,19 +102,69 @@ function observableSupports() {
   const s = state.data && state.data.observable_supports;
   return Array.isArray(s) ? s : null;
 }
-function haloSupport() {
-  const obs = observableSupports();
-  if (state.demoMode && obs && obs.length) {
-    const i = Math.max(0, Math.min(state.selectedObs | 0, obs.length - 1));
-    return obs[i] || [];
-  }
-  return state.data.logical_x_support || [];
+// X- and Z-basis reduced representatives, aligned by observable index as a
+// canonical symplectic dual pair: X_i and Z_i anticommute (odd overlap) while
+// X_i and Z_j (i!=j) commute (even overlap). Fall back to the single fixed
+// logical strings for legacy payloads that predate the dual export.
+function observableSupportsX() {
+  const d = state.data || {};
+  if (Array.isArray(d.observable_supports_x)) return d.observable_supports_x;
+  if (Array.isArray(d.observable_supports) && d.observable_basis !== "z") return d.observable_supports;
+  return Array.isArray(d.logical_x_support) ? [d.logical_x_support] : null;
+}
+function observableSupportsZ() {
+  const d = state.data || {};
+  if (Array.isArray(d.observable_supports_z)) return d.observable_supports_z;
+  if (Array.isArray(d.observable_supports) && d.observable_basis === "z") return d.observable_supports;
+  return Array.isArray(d.logical_z_support) ? [d.logical_z_support] : null;
+}
+// Only offer the X/Z basis controls when the payload genuinely carries both
+// aligned bases (so the commutation structure is meaningful).
+function hasDualBases() {
+  const d = state.data || {};
+  return Array.isArray(d.observable_supports_x) && Array.isArray(d.observable_supports_z);
+}
+function primaryBasis() {
+  return (state.data && state.data.observable_basis) || "x";
+}
+function currentBasis() {
+  return state.logicalBasis || primaryBasis();
+}
+function clampObs(i, arr) {
+  if (!arr || !arr.length) return 0;
+  return Math.max(0, Math.min(i | 0, arr.length - 1));
+}
+// Parity of |support(a) ∩ support(b)| = the GF(2) symplectic product: 1 means
+// the two operators anticommute, 0 means they commute.
+function symplecticParity(a, b) {
+  const sb = new Set(b || []);
+  let c = 0;
+  for (const q of a || []) if (sb.has(q)) c++;
+  return c & 1;
 }
 // Default highlight: the first predicted logical flip, else observable 0.
 function defaultObservable() {
   const pred = (curRun().predicted_observables || []);
   const i = pred.findIndex((b) => b);
   return i >= 0 ? i : 0;
+}
+function drawHaloSet(layer, dc, isBB, support, kind) {
+  const pts = (support || []).map((i) => dc[i]).filter(Boolean);
+  if (!pts.length) return;
+  const cls = kind === "z" ? "logical-halo logical-halo-z"
+    : kind === "overlap" ? "logical-halo logical-halo-xz"
+      : "logical-halo";
+  layer.selectAll(null).data(pts).join("circle")
+    .attr("class", cls)
+    .attr("cx", (p) => p[0])
+    .attr("cy", (p) => p[1])
+    .attr("r", kind === "overlap" ? (isBB ? 0.66 : 0.56) : (isBB ? 0.5 : 0.42));
+  if (!isBB && kind !== "overlap" && pts.length > 1) {
+    const sorted = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    layer.append("polyline")
+      .attr("class", kind === "z" ? "logical-line logical-line-z" : "logical-line")
+      .attr("points", sorted.map((p) => p.join(",")).join(" "));
+  }
 }
 function renderHalo() {
   if (!state.data) return;
@@ -121,29 +173,57 @@ function renderHalo() {
   layer.selectAll("*").remove();
   const dc = dataCoords();
   const isBB = state.data.layout === "bb";
-  const lpts = haloSupport().map((i) => dc[i]).filter(Boolean);
-  if (!lpts.length) return;
-  layer
-    .selectAll("circle.logical-halo")
-    .data(lpts)
-    .join("circle")
-    .attr("class", "logical-halo")
-    .attr("cx", (p) => p[0])
-    .attr("cy", (p) => p[1])
-    .attr("r", isBB ? 0.5 : 0.42);
-  if (!isBB && lpts.length > 1) {
-    const sorted = lpts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-    layer
-      .append("polyline")
-      .attr("class", "logical-line")
-      .attr("points", sorted.map((p) => p.join(",")).join(" "));
+
+  // Legacy / non-demo: single fixed min-weight logical-X string.
+  if (!state.demoMode || !hasDualBases()) {
+    const obs = observableSupports();
+    const sup = (state.demoMode && obs && obs.length)
+      ? (obs[clampObs(state.selectedObs, obs)] || [])
+      : (state.data.logical_x_support || []);
+    drawHaloSet(layer, dc, isBB, sup, primaryBasis());
+    return;
+  }
+
+  // Demo + dual bases: draw the selected observable's X and/or Z representative;
+  // in "both" mode also ring the shared qubits (the overlap whose parity decides
+  // commutation vs anticommutation).
+  const xs = observableSupportsX();
+  const zs = observableSupportsZ();
+  const basis = currentBasis();
+  const iX = clampObs(state.selectedObs, xs);
+  const iZ = clampObs(basis === "both" ? state.selectedObsZ : state.selectedObs, zs);
+  const supX = xs ? (xs[iX] || []) : [];
+  const supZ = zs ? (zs[iZ] || []) : [];
+  if (basis === "x") {
+    drawHaloSet(layer, dc, isBB, supX, "x");
+  } else if (basis === "z") {
+    drawHaloSet(layer, dc, isBB, supZ, "z");
+  } else {
+    drawHaloSet(layer, dc, isBB, supX, "x");
+    drawHaloSet(layer, dc, isBB, supZ, "z");
+    const setZ = new Set(supZ);
+    drawHaloSet(layer, dc, isBB, supX.filter((q) => setZ.has(q)), "overlap");
   }
 }
 function selectObservable(i) {
   state.selectedObs = i;
+  state.selectedObsZ = i; // reset the Z comparison to the diagonal (anticommuting) pair
   renderHalo();
   updateStatus();
   drawLogical();
+}
+function selectObservableZ(j) {
+  state.selectedObsZ = j;
+  state.logicalBasis = "both"; // comparison only makes sense with both strings shown
+  renderHalo();
+  updateStatus();
+  drawLogical();
+}
+function setLogicalBasis(b) {
+  state.logicalBasis = b;
+  if (b !== "both") state.selectedObsZ = state.selectedObs;
+  renderHalo();
+  updateStatus();
 }
 
 function escapeHtml(v) {
@@ -195,6 +275,8 @@ function setDemoMode(on, persist = true) {
   }
   if (state.data) {
     state.selectedObs = defaultObservable();
+    state.selectedObsZ = state.selectedObs;
+    state.logicalBasis = "";
     drawLogical();
     renderHalo();
     updateStatus();
@@ -242,6 +324,12 @@ function renderDemoGuide() {
       ` Click an observable circle in the status panel (or a line in the logical chart) to highlight that ` +
       `observable's reduced minimum-weight ${b}-logical string on the lattice ` +
       `(showing observable ${state.selectedObs}, weight ${w}).`;
+    if (hasDualBases()) {
+      clickHint +=
+        ` Use the logical-basis toggle (X / Z / X\u2227Z) to show the dual representative: X${state.selectedObs} ` +
+        `and Z${state.selectedObs} share an ODD number of qubits (they anticommute), while X${state.selectedObs} ` +
+        `and any other Z share an EVEN number (they commute) -- the X\u2227Z strip and rings make this visible.`;
+    }
   }
   els.demoGuide.textContent =
     `Educational view: sample #${state.expIdx} has error weight ${exp.weight}, syndrome weight ${synW}, ` +
@@ -460,6 +548,8 @@ async function loadEntry(entry) {
   // experiment dropdown (respects the success/failure filter)
   populateExpSelect();
   state.selectedObs = defaultObservable();
+  state.selectedObsZ = state.selectedObs;
+  state.logicalBasis = "";
 
   renderWarnings();
   renderLegend();
@@ -506,6 +596,8 @@ function selectExperiment(i) {
   state.hoverQubit = null;
   state.inspectTarget = null;
   state.selectedObs = defaultObservable();
+  state.selectedObsZ = state.selectedObs;
+  if (state.logicalBasis === "both") state.logicalBasis = ""; // drop stale comparison
   els.expSelect.value = i;
   applyDepth();
   applySyndrome();
@@ -1261,10 +1353,61 @@ function updateStatus() {
     }
     return `<div class="row"><span class="k">${label}</span><span class="v">[${arr.join(",")}]</span></div>`;
   };
-  const selW = useChips ? (obs[state.selectedObs] || []).length : 0;
-  const hint = useChips
-    ? `<div class="row obs-hint"><span class="k">highlighted</span><span class="v">observable ${state.selectedObs}: weight-${selW} ${state.data.observable_basis || ""}-logical string</span></div>`
-    : "";
+  // Dual-basis controls: a basis picker (X / Z / both) plus, in "both" mode, a
+  // commutation strip showing the GF(2) overlap parity of the selected X-logical
+  // with every Z-logical -- odd only on the diagonal (same observable), so it
+  // makes the "anticommute with self, commute with others" structure visible.
+  const dual = state.demoMode && hasDualBases();
+  const xs = dual ? observableSupportsX() : null;
+  const zs = dual ? observableSupportsZ() : null;
+  const basis = currentBasis();
+  const iX = dual ? clampObs(state.selectedObs, xs) : 0;
+  const iZ = dual ? clampObs(state.selectedObsZ, zs) : 0;
+
+  let hint = "";
+  if (dual) {
+    let txt;
+    if (basis === "x") txt = `observable ${iX}: weight-${(xs[iX] || []).length} X-logical string`;
+    else if (basis === "z") txt = `observable ${iX}: weight-${(zs[iX] || []).length} Z-logical string`;
+    else txt = `X${iX} (weight ${(xs[iX] || []).length}) and Z${iZ} (weight ${(zs[iZ] || []).length})`;
+    hint = `<div class="row obs-hint"><span class="k">highlighted</span><span class="v">${txt}</span></div>`;
+  } else if (useChips) {
+    const selW = (obs[state.selectedObs] || []).length;
+    hint = `<div class="row obs-hint"><span class="k">highlighted</span><span class="v">observable ${state.selectedObs}: weight-${selW} ${state.data.observable_basis || ""}-logical string</span></div>`;
+  }
+
+  let basisSel = "";
+  if (dual) {
+    const btn = (b, lab, title) =>
+      `<button type="button" class="basis-btn${basis === b ? " sel" : ""}" data-basis="${b}" title="${title}">${lab}</button>`;
+    basisSel =
+      `<div class="row obs-row"><span class="k">logical basis</span><span class="v basis-sel">` +
+      btn("x", "X", "show this observable's X-logical string") +
+      btn("z", "Z", "show this observable's Z-logical string") +
+      btn("both", "X\u2227Z", "show both strings and ring their shared qubits") +
+      `</span></div>`;
+  }
+
+  let commRow = "";
+  if (dual && basis === "both") {
+    const w = symplecticParity(xs[iX] || [], zs[iZ] || []);
+    let strip = "";
+    if (zs.length > 1) {
+      const cells = zs
+        .map((_, j) => {
+          const par = symplecticParity(xs[iX] || [], zs[j] || []);
+          const cls = ["comm-cell"];
+          if (par) cls.push("anti");
+          if (j === iZ) cls.push("sel");
+          const t = `X${iX} \u00b7 Z${j} = ${par} (${par ? "anticommute" : "commute"}) - click to overlay`;
+          return `<button type="button" class="${cls.join(" ")}" data-cz="${j}" title="${t}">${j}</button>`;
+        })
+        .join("");
+      strip = `<div class="row obs-row"><span class="k">X${iX} \u00b7 Z<sub>j</sub></span><span class="v comm-strip">${cells}</span></div>`;
+    }
+    commRow = strip +
+      `<div class="row obs-hint"><span class="k">overlap parity</span><span class="v">X${iX} \u2229 Z${iZ} is ${w ? "odd \u21d2 anticommute" : "even \u21d2 commute"}</span></div>`;
+  }
 
   els.status.innerHTML = `
     <div class="row"><span class="k">native outcome</span>
@@ -1272,6 +1415,8 @@ function updateStatus() {
     ${obsRow("predicted observables", predArr, trueArr)}
     ${obsRow("true observables", trueArr, predArr)}
     ${hint}
+    ${basisSel}
+    ${commRow}
     <div class="row"><span class="k">injected error weight</span><span class="v">${exp.weight}</span></div>
     <div class="row"><span class="k">syndrome weight</span><span class="v">${(exp.syndrome || []).reduce((a, b) => a + b, 0)}</span></div>
     <div class="row"><span class="k">${state.data.axis_label}</span><span class="v">${state.depth} / ${state.data.max_iter}</span></div>`;
@@ -1279,6 +1424,14 @@ function updateStatus() {
   if (useChips) {
     els.status.querySelectorAll(".obs-chip").forEach((el) => {
       el.addEventListener("click", () => selectObservable(+el.dataset.obs));
+    });
+  }
+  if (dual) {
+    els.status.querySelectorAll(".basis-btn").forEach((el) => {
+      el.addEventListener("click", () => setLogicalBasis(el.dataset.basis));
+    });
+    els.status.querySelectorAll(".comm-cell").forEach((el) => {
+      el.addEventListener("click", () => selectObservableZ(+el.dataset.cz));
     });
   }
   renderNarration();
