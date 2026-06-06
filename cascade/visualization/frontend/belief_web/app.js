@@ -9,6 +9,14 @@
 const PLAY_INTERVAL_MS = 900;
 const DEFAULT_DOMAIN = 4.0;
 
+function readStoredDemoMode() {
+  try {
+    return localStorage.getItem("cascadeDemoMode") === "1";
+  } catch (_) {
+    return false;
+  }
+}
+
 const state = {
   manifest: null,
   dataVersion: "",
@@ -22,6 +30,9 @@ const state = {
   timer: null,
   domain: DEFAULT_DOMAIN,
   filter: "all",
+  demoMode: readStoredDemoMode(),
+  inspectTarget: null,
+  selectedObs: 0,
 };
 
 const els = {
@@ -39,6 +50,7 @@ const els = {
   stepBtn: document.getElementById("stepBtn"),
   toggleTruth: document.getElementById("toggleTruth"),
   toggleSyndrome: document.getElementById("toggleSyndrome"),
+  toggleDemo: document.getElementById("toggleDemo"),
   codePill: document.getElementById("codePill"),
   status: document.getElementById("status"),
   warnings: document.getElementById("warnings"),
@@ -48,6 +60,20 @@ const els = {
   tracePlot: d3.select("#tracePlot"),
   traceHint: document.getElementById("traceHint"),
   marginPlot: d3.select("#marginPlot"),
+  logicalPlot: d3.select("#logicalPlot"),
+  logicalHint: document.getElementById("logicalHint"),
+  logicalTitle: document.getElementById("logicalTitle"),
+  demoGuide: document.getElementById("demoGuide"),
+  paperMap: document.getElementById("paperMap"),
+  curatedExamples: document.getElementById("curatedExamples"),
+  inspector: document.getElementById("inspector"),
+  demoFirstFailureBtn: document.getElementById("demoFirstFailureBtn"),
+  demoBestExampleBtn: document.getElementById("demoBestExampleBtn"),
+  exportLatticeBtn: document.getElementById("exportLatticeBtn"),
+  exportTraceBtn: document.getElementById("exportTraceBtn"),
+  exportMarginBtn: document.getElementById("exportMarginBtn"),
+  exportLogicalBtn: document.getElementById("exportLogicalBtn"),
+  exportSummaryBtn: document.getElementById("exportSummaryBtn"),
   tooltip: d3.select("#tooltip"),
 };
 
@@ -68,11 +94,286 @@ function dataCoords() {
   return state.data.data_qubits.map((d) => [d.x, d.y]);
 }
 
+// Per-observable reduced logical representatives (demo mode); else the fixed
+// min-weight logical-X string used by the non-demo viewer.
+function observableSupports() {
+  const s = state.data && state.data.observable_supports;
+  return Array.isArray(s) ? s : null;
+}
+function haloSupport() {
+  const obs = observableSupports();
+  if (state.demoMode && obs && obs.length) {
+    const i = Math.max(0, Math.min(state.selectedObs | 0, obs.length - 1));
+    return obs[i] || [];
+  }
+  return state.data.logical_x_support || [];
+}
+// Default highlight: the first predicted logical flip, else observable 0.
+function defaultObservable() {
+  const pred = (curRun().predicted_observables || []);
+  const i = pred.findIndex((b) => b);
+  return i >= 0 ? i : 0;
+}
+function renderHalo() {
+  if (!state.data) return;
+  const layer = els.lattice.select("g.logical-halo-layer");
+  if (layer.empty()) return;
+  layer.selectAll("*").remove();
+  const dc = dataCoords();
+  const isBB = state.data.layout === "bb";
+  const lpts = haloSupport().map((i) => dc[i]).filter(Boolean);
+  if (!lpts.length) return;
+  layer
+    .selectAll("circle.logical-halo")
+    .data(lpts)
+    .join("circle")
+    .attr("class", "logical-halo")
+    .attr("cx", (p) => p[0])
+    .attr("cy", (p) => p[1])
+    .attr("r", isBB ? 0.5 : 0.42);
+  if (!isBB && lpts.length > 1) {
+    const sorted = lpts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    layer
+      .append("polyline")
+      .attr("class", "logical-line")
+      .attr("points", sorted.map((p) => p.join(",")).join(" "));
+  }
+}
+function selectObservable(i) {
+  state.selectedObs = i;
+  renderHalo();
+  updateStatus();
+  drawLogical();
+}
+
+function escapeHtml(v) {
+  return String(v).replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  }[c]));
+}
+
+function formatList(v, empty = "none") {
+  if (v == null) return empty;
+  const arr = Array.isArray(v) ? v : [v];
+  return arr.length ? arr.join(", ") : empty;
+}
+
+function setInspector(title, rows) {
+  if (!els.inspector) return;
+  els.inspector.innerHTML =
+    `<strong>${escapeHtml(title)}</strong>` +
+    rows.map(([k, v]) =>
+      `<div class="row"><span class="k">${escapeHtml(k)}</span><span class="v">${escapeHtml(v)}</span></div>`
+    ).join("");
+}
+
+function finalMarginValue(exp = curExp()) {
+  const run = exp.decoder_runs.cascade_probe[0];
+  const trace = run.posterior_trace || [];
+  const row = trace[trace.length - 1] || [];
+  const err = new Set(exp.support_bits || []);
+  let se = 0, ne = 0, sc = 0, nc = 0;
+  row.forEach((v, i) => {
+    if (err.has(i)) { se += v; ne++; } else { sc += v; nc++; }
+  });
+  if (!ne || !nc) return null;
+  return sc / nc - se / ne;
+}
+
+function setDemoMode(on, persist = true) {
+  state.demoMode = !!on;
+  document.body.classList.toggle("demo-on", state.demoMode);
+  if (els.toggleDemo) els.toggleDemo.checked = state.demoMode;
+  if (persist) {
+    try {
+      localStorage.setItem("cascadeDemoMode", state.demoMode ? "1" : "0");
+    } catch (_) {}
+  }
+  if (state.data) {
+    state.selectedObs = defaultObservable();
+    drawLogical();
+    renderHalo();
+    updateStatus();
+    renderCuratedExamples();
+    renderInspectorDefault();
+    renderDemoGuide();
+  }
+}
+
+function renderPaperMap() {
+  if (!els.paperMap) return;
+  const rows = [
+    ["Paper term", "Payload field", "Viewer element"],
+    ["Syndrome / detection event", "experiment.syndrome", "Highlighted stabilizer checks"],
+    ["Network depth h0...hL", "posterior_trace[depth]", "Depth slider and animated colors"],
+    ["Edge probe", "decoder_runs.cascade_probe", "Post-hoc per-qubit color overlay"],
+    ["Logical observable flip", "predicted_observables / true_observables", "Native outcome in status panel"],
+    ["Logical evidence", "logical_probs_trace", "Demo chart when present"],
+    ["True error / Pauli draw", "support_bits / pauli_support", "Black or X/Y/Z rings"],
+    ["BB torus and A/B bonds", "embedding_edges", "Checkerboard Tanner bonds and wrap edges"],
+  ];
+  els.paperMap.innerHTML = "";
+  rows.forEach((row, i) => {
+    row.forEach((cell) => {
+      const div = document.createElement("div");
+      if (i === 0) div.className = "head";
+      div.textContent = cell;
+      els.paperMap.appendChild(div);
+    });
+  });
+}
+
+function renderDemoGuide() {
+  if (!els.demoGuide || !state.data) return;
+  const exp = curExp();
+  const run = curRun();
+  const synW = (exp.syndrome || []).reduce((a, b) => a + b, 0);
+  const outcome = run.success ? "logical success" : "logical error";
+  const obs = observableSupports();
+  let clickHint = "";
+  if (obs && obs.length) {
+    const w = (obs[state.selectedObs] || []).length;
+    const b = state.data.observable_basis || "";
+    clickHint =
+      ` Click an observable circle in the status panel (or a line in the logical chart) to highlight that ` +
+      `observable's reduced minimum-weight ${b}-logical string on the lattice ` +
+      `(showing observable ${state.selectedObs}, weight ${w}).`;
+  }
+  els.demoGuide.textContent =
+    `Educational view: sample #${state.expIdx} has error weight ${exp.weight}, syndrome weight ${synW}, ` +
+    `and Cascade's native logical decision is a ${outcome}. The lattice colors remain post-hoc edge-probe ` +
+    `readouts from frozen hidden features, not BP marginals or physical posteriors.` + clickHint;
+}
+
+function curatedCandidates() {
+  if (!state.data) return [];
+  const exps = state.data.experiments || [];
+  const add = (items, key, title, idx, caption) => {
+    if (idx == null || idx < 0) return;
+    if (items.some((x) => x.key === key)) return;
+    items.push({ key, title, idx, caption });
+  };
+  const items = [];
+  add(items, "success", "Clean success", exps.findIndex((e) => e.outcome === "success"),
+    "A sample where Cascade's native logical observable prediction matches truth.");
+  add(items, "failure", "Failure case", exps.findIndex((e) => e.outcome === "logical error"),
+    "A logical error: useful for seeing where diagnostic belief can be misleading.");
+  const scored = exps.map((e, i) => ({ i, margin: finalMarginValue(e) })).filter((x) => x.margin != null);
+  scored.sort((a, b) => a.margin - b.margin);
+  if (scored.length) {
+    add(items, "low-margin", "Weak separation", scored[0].i,
+      `Final clean-error LLR gap is small (${scored[0].margin.toFixed(2)}).`);
+    const best = scored[scored.length - 1];
+    add(items, "high-margin", "Strong separation", best.i,
+      `Final clean-error LLR gap is large (${best.margin.toFixed(2)}).`);
+  }
+  const depol = exps.findIndex((e) => e.pauli_support && ((e.pauli_support.x || []).length || (e.pauli_support.z || []).length));
+  add(items, "depol", "Depolarizing components", depol,
+    "Shows X/Y/Z rings and which component is invisible in this single-basis view.");
+  if (state.data.layout === "bb") {
+    add(items, "bb-wrap", "BB torus wrap", 0,
+      "Shows A/B Tanner bonds and wrap-around edges that are local on the torus.");
+  }
+  return items;
+}
+
+function renderCuratedExamples() {
+  if (!els.curatedExamples || !state.data) return;
+  const items = curatedCandidates();
+  els.curatedExamples.innerHTML = "";
+  if (!items.length) {
+    els.curatedExamples.textContent = "No curated examples available in this payload.";
+    return;
+  }
+  items.forEach((item) => {
+    const btn = document.createElement("button");
+    btn.className = "example-card" + (item.idx === state.expIdx ? " active" : "");
+    btn.innerHTML = `<strong>${escapeHtml(item.title)} · #${item.idx}</strong><span>${escapeHtml(item.caption)}</span>`;
+    btn.addEventListener("click", () => selectExperiment(item.idx));
+    els.curatedExamples.appendChild(btn);
+  });
+}
+
+function renderInspectorDefault() {
+  if (!els.inspector || !state.data) return;
+  if (state.inspectTarget) return;
+  const exp = curExp();
+  setInspector("Current sample", [
+    ["sample", `#${state.expIdx}`],
+    ["outcome", curRun().success ? "logical success" : "logical error"],
+    ["error weight", exp.weight],
+    ["syndrome weight", (exp.syndrome || []).reduce((a, b) => a + b, 0)],
+    ["depth", `${state.depth} / ${state.data.max_iter}`],
+    ["basis shown", `${(state.data.syndrome_basis || "x").toUpperCase()} checks`],
+  ]);
+}
+
+function stabilizersForQubit(q) {
+  const xs = (state.data.x_stabilizers || []).filter((s) => (s.data_qubits || []).includes(q)).map((s) => `X${s.index}`);
+  const zs = (state.data.z_stabilizers || []).filter((s) => (s.data_qubits || []).includes(q)).map((s) => `Z${s.index}`);
+  return xs.concat(zs);
+}
+
+function renderDataInspector(q) {
+  const d = state.data.data_qubits[q] || {};
+  const row = curTrace()[state.depth] || [];
+  const llr = row[q];
+  const prob = llr == null ? null : 1 / (1 + Math.exp(llr));
+  const exp = curExp();
+  const pauli = pauliOf(q);
+  const logical = []
+    .concat((state.data.logical_x_support || []).includes(q) ? ["logical X rep"] : [])
+    .concat((state.data.logical_z_support || []).includes(q) ? ["logical Z rep"] : []);
+  setInspector(`Data qubit ${q}`, [
+    ["coordinates", `(${d.x}, ${d.y})${d.block ? " block " + d.block : ""}`],
+    ["probe P(target)", prob == null ? "n/a" : prob.toFixed(3)],
+    ["LLR", llr == null ? "n/a" : llr.toFixed(2)],
+    ["true support", (exp.support_bits || []).includes(q) ? "yes" : "no"],
+    ["Pauli", pauli || "bit-flip / n/a"],
+    ["logical membership", logical.length ? logical.join(", ") : "none"],
+    ["adjacent checks", formatList(stabilizersForQubit(q))],
+  ]);
+}
+
+function renderStabInspector(kind, stab) {
+  const exp = curExp();
+  const basis = state.data.syndrome_basis === "z" ? "z" : "x";
+  const active = kind === basis;
+  const fired = active && !!(exp.syndrome || [])[stab.index];
+  const qs = stab.data_qubits || [];
+  const row = curTrace()[state.depth] || [];
+  const mean = qs.length ? d3.mean(qs, (q) => row[q]) : null;
+  setInspector(`${kind.toUpperCase()} stabilizer ${stab.index}`, [
+    ["active syndrome basis", active ? "yes" : "no"],
+    ["fired in sample", active ? (fired ? "yes" : "no") : "not shown"],
+    ["degree", qs.length],
+    ["neighbor data qubits", formatList(qs)],
+    ["mean neighbor LLR", mean == null ? "n/a" : mean.toFixed(2)],
+    ["position", `(${stab.x}, ${stab.y})`],
+  ]);
+}
+
+function onStabHover(ev, kind, stab) {
+  state.inspectTarget = { type: "stab", kind, index: stab.index };
+  renderStabInspector(kind, stab);
+  els.tooltip
+    .style("opacity", 1)
+    .style("left", ev.clientX + 14 + "px")
+    .style("top", ev.clientY + 12 + "px")
+    .html(`<strong>${kind.toUpperCase()} check ${stab.index}</strong><br/>neighbors: ${formatList(stab.data_qubits)}`);
+}
+
 // ---- bootstrapping --------------------------------------------------------- //
 // The manifest may register the same code family at several physical error
 // rates p. Group entries by family for the code selector and expose the
 // available p values as a separate noise-rate selector.
 async function boot() {
+  setDemoMode(state.demoMode, false);
+  renderPaperMap();
   // Manifest is fetched no-store so its content version is always current; that
   // version then cache-busts the (immutable-per-build) data files via ?v=.
   const manifest = await fetch("data/manifest.json", { cache: "no-store" }).then((r) => r.json());
@@ -150,6 +451,7 @@ async function loadEntry(entry) {
   state.expIdx = 0;
   state.depth = 0;
   state.hoverQubit = null;
+  state.inspectTarget = null;
   els.codePill.textContent = `${state.data.layout} | d=${state.data.distance} | p=${state.data.prior_error_rate}`;
   els.depthLabel.textContent = state.data.axis_label || "network depth";
   els.depthSlider.max = state.data.max_iter;
@@ -157,6 +459,7 @@ async function loadEntry(entry) {
 
   // experiment dropdown (respects the success/failure filter)
   populateExpSelect();
+  state.selectedObs = defaultObservable();
 
   renderWarnings();
   renderLegend();
@@ -164,6 +467,10 @@ async function loadEntry(entry) {
   drawLattice();
   drawTrace();
   drawMargin();
+  drawLogical();
+  renderCuratedExamples();
+  renderInspectorDefault();
+  renderDemoGuide();
   updateStatus();
 }
 
@@ -196,12 +503,19 @@ function populateExpSelect() {
 function selectExperiment(i) {
   state.expIdx = i;
   state.depth = 0;
+  state.hoverQubit = null;
+  state.inspectTarget = null;
+  state.selectedObs = defaultObservable();
   els.expSelect.value = i;
   applyDepth();
   applySyndrome();
   applyTruth();
   updateStatus();
+  renderHalo();
   drawTrace();
+  drawLogical();
+  renderCuratedExamples();
+  renderInspectorDefault();
 }
 
 function gotoSample(delta) {
@@ -347,7 +661,9 @@ function drawSurfaceLattice() {
       .join("polygon")
       .attr("class", `plaq ${cls}`)
       .attr("data-stab", (d) => `${cls}-${d.index}`)
-      .attr("points", (d) => plaqPoints(d, dc).map((p) => p.join(",")).join(" "));
+      .attr("points", (d) => plaqPoints(d, dc).map((p) => p.join(",")).join(" "))
+      .on("mousemove", (ev, d) => onStabHover(ev, cls, d))
+      .on("mouseleave", onLeave);
   drawStabs(state.data.z_stabilizers, "z");
   drawStabs(state.data.x_stabilizers, "x");
 
@@ -360,29 +676,16 @@ function drawSurfaceLattice() {
       .attr("class", `stab-center ${cls}`)
       .attr("cx", (s) => s.x)
       .attr("cy", (s) => s.y)
-      .attr("r", 0.07);
+      .attr("r", 0.07)
+      .on("mousemove", (ev, d) => onStabHover(ev, cls, d))
+      .on("mouseleave", onLeave);
   centerDots(state.data.z_stabilizers, "z");
   centerDots(state.data.x_stabilizers, "x");
 
-  // logical operator representative: halos on its support + a guide path.
-  const lpts = (state.data.logical_x_support || []).map((i) => dc[i]).filter(Boolean);
-  if (lpts.length) {
-    gLog
-      .selectAll("circle.logical-halo")
-      .data(lpts)
-      .join("circle")
-      .attr("class", "logical-halo")
-      .attr("cx", (p) => p[0])
-      .attr("cy", (p) => p[1])
-      .attr("r", 0.42);
-    if (lpts.length > 1) {
-      const sorted = lpts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-      gLog
-        .append("polyline")
-        .attr("class", "logical-line")
-        .attr("points", sorted.map((p) => p.join(",")).join(" "));
-    }
-  }
+  // logical operator representative: halos on its support (+ a guide path).
+  // Demo mode highlights the selected observable's reduced min-weight rep.
+  gLog.attr("class", "logical-halo-layer");
+  renderHalo();
 
   // data qubits
   gData
@@ -494,20 +797,16 @@ function drawBBLattice() {
       .attr("x", (d) => d.x - BB_STAB_HALFSIDE)
       .attr("y", (d) => d.y - BB_STAB_HALFSIDE)
       .attr("width", 2 * BB_STAB_HALFSIDE)
-      .attr("height", 2 * BB_STAB_HALFSIDE);
+      .attr("height", 2 * BB_STAB_HALFSIDE)
+      .on("mousemove", (ev, d) => onStabHover(ev, cls, d))
+      .on("mouseleave", onLeave);
   drawStabs(state.data.z_stabilizers, "z");
   drawStabs(state.data.x_stabilizers, "x");
 
-  // Min-weight logical representative: halos on its data-qubit support.
-  const lpts = (state.data.logical_x_support || []).map((i) => dc[i]).filter(Boolean);
-  gLog
-    .selectAll("circle.logical-halo")
-    .data(lpts)
-    .join("circle")
-    .attr("class", "logical-halo")
-    .attr("cx", (p) => p[0])
-    .attr("cy", (p) => p[1])
-    .attr("r", 0.5);
+  // Min-weight logical representative: halos on its data-qubit support. Demo
+  // mode highlights the selected observable's reduced min-weight rep.
+  gLog.attr("class", "logical-halo-layer");
+  renderHalo();
 
   // Data qubits: block-tinted shell ring + belief-colored core (the animated value).
   gShell
@@ -550,6 +849,15 @@ function applyDepth() {
   els.depthSlider.value = state.depth;
   if (state.hoverQubit != null) drawTrace();
   drawMargin();
+  drawLogical();
+  if (state.inspectTarget && state.inspectTarget.type === "data") renderDataInspector(state.inspectTarget.index);
+  else if (state.inspectTarget && state.inspectTarget.type === "stab") {
+    const list = state.inspectTarget.kind === "z" ? state.data.z_stabilizers : state.data.x_stabilizers;
+    const stab = (list || []).find((s) => s.index === state.inspectTarget.index);
+    if (stab) renderStabInspector(state.inspectTarget.kind, stab);
+  } else {
+    renderInspectorDefault();
+  }
 }
 
 function applySyndrome() {
@@ -752,11 +1060,142 @@ function drawMargin() {
     `Belief separation vs depth - ${cur.toFixed(2)} LLR now`;
 }
 
+function drawLogical() {
+  if (!els.logicalPlot || !els.logicalPlot.node()) return;
+  const svg = els.logicalPlot;
+  svg.selectAll("*").remove();
+  const trace = curRun().logical_probs_trace;
+  if (!trace || !trace.length) {
+    if (els.logicalTitle) els.logicalTitle.textContent = "Logical probability vs depth";
+    if (els.logicalHint) {
+      els.logicalHint.textContent =
+        "This payload does not include per-depth logical evidence yet. Rebuild data with the updated belief-site exporter to populate this demo chart.";
+    }
+    return;
+  }
+  const node = svg.node();
+  const W = node.clientWidth || 320;
+  const H = node.clientHeight || 190;
+  svg.attr("viewBox", `0 0 ${W} ${H}`);
+  const m = { t: 12, r: 16, b: 24, l: 34 };
+  const maxIter = trace.length - 1;
+  const nObs = trace[0].length;
+  const x = d3.scaleLinear().domain([0, maxIter]).range([m.l, W - m.r]);
+  const y = d3.scaleLinear().domain([0, 1]).range([H - m.b, m.t]);
+  const palette = d3.schemeTableau10;
+  const g = svg.append("g");
+  g.append("line")
+    .attr("x1", m.l).attr("x2", W - m.r).attr("y1", y(0.5)).attr("y2", y(0.5))
+    .attr("stroke", "#2a3350").attr("stroke-dasharray", "4 3");
+  g.append("g").attr("class", "axis").attr("transform", `translate(0,${H - m.b})`)
+    .call(d3.axisBottom(x).ticks(Math.min(maxIter + 1, 8)).tickFormat(d3.format("d")));
+  g.append("g").attr("class", "axis").attr("transform", `translate(${m.l},0)`)
+    .call(d3.axisLeft(y).ticks(5));
+  const line = d3.line().x((p) => x(p[0])).y((p) => y(p[1]));
+  // In demo mode, emphasize the selected observable's line and let clicking a
+  // line select it (highlighting its logical string on the lattice).
+  const emphasize = state.demoMode && !!observableSupports();
+  const sel = state.selectedObs | 0;
+  for (let o = 0; o < nObs; o++) {
+    const series = trace.map((row, d) => [d, row[o]]);
+    const isSel = emphasize && o === sel;
+    const faded = emphasize && o !== sel;
+    const col = palette[o % palette.length];
+    g.append("path")
+      .attr("d", line(series))
+      .attr("fill", "none")
+      .attr("stroke", col)
+      .attr("stroke-width", isSel ? 3.5 : 2)
+      .attr("opacity", faded ? 0.28 : 1)
+      .style("cursor", emphasize ? "pointer" : null)
+      .on("click", emphasize ? () => selectObservable(o) : null);
+    g.selectAll(null).data(series).join("circle")
+      .attr("cx", (p) => x(p[0])).attr("cy", (p) => y(p[1])).attr("r", isSel ? 3 : 2.4)
+      .attr("fill", col)
+      .attr("opacity", faded ? 0.28 : 1);
+    g.append("text")
+      .attr("x", W - m.r - 4)
+      .attr("y", y(series[series.length - 1][1]) - 3)
+      .attr("text-anchor", "end")
+      .attr("fill", col)
+      .attr("font-size", isSel ? 11 : 9)
+      .attr("font-weight", isSel ? 700 : 400)
+      .attr("opacity", faded ? 0.4 : 1)
+      .text(`obs ${o}`);
+  }
+  g.append("line")
+    .attr("x1", x(state.depth)).attr("x2", x(state.depth))
+    .attr("y1", m.t).attr("y2", H - m.b)
+    .attr("stroke", "#fbbf24").attr("stroke-dasharray", "3 3");
+  const row = trace[Math.min(state.depth, maxIter)] || trace[maxIter];
+  const pred = (curRun().predicted_observables || []).join(",");
+  const truth = (curRun().true_observables || []).join(",");
+  if (els.logicalTitle) {
+    els.logicalTitle.textContent =
+      `Logical probability vs depth - [${row.map((v) => v.toFixed(2)).join(", ")}] now`;
+  }
+  if (els.logicalHint) {
+    els.logicalHint.textContent =
+      `${state.data.logical_evidence_label || "Logical evidence"}; final predicted [${pred}] vs true [${truth}].`;
+  }
+}
+
+function downloadText(filename, text, type) {
+  const blob = new Blob([text], { type });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(a.href);
+}
+
+function downloadSvg(svgNode, filename) {
+  if (!svgNode) return;
+  const clone = svgNode.cloneNode(true);
+  clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  const text = new XMLSerializer().serializeToString(clone);
+  downloadText(filename, text, "image/svg+xml;charset=utf-8");
+}
+
+function sampleFilename(prefix, ext) {
+  const code = (state.data.code || "cascade").replace(/[^a-z0-9_-]+/gi, "_");
+  return `${prefix}_${code}_sample${state.expIdx}_depth${state.depth}.${ext}`;
+}
+
+function exportSummary() {
+  const exp = curExp();
+  const run = curRun();
+  const row = curTrace()[state.depth] || [];
+  const summary = {
+    code: state.data.code,
+    layout: state.data.layout,
+    prior_error_rate: state.data.prior_error_rate,
+    sample: state.expIdx,
+    depth: state.depth,
+    outcome: exp.outcome,
+    predicted_observables: run.predicted_observables,
+    true_observables: run.true_observables,
+    error_weight: exp.weight,
+    syndrome_weight: (exp.syndrome || []).reduce((a, b) => a + b, 0),
+    support_bits: exp.support_bits,
+    pauli_support: exp.pauli_support,
+    logical_probs_at_depth: run.logical_probs_trace ? run.logical_probs_trace[state.depth] : null,
+    mean_llr_at_depth: row.length ? d3.mean(row) : null,
+    final_belief_separation: finalMarginValue(exp),
+    semantic_note: "Per-qubit values are post-hoc diagnostic edge-probe readouts, not Cascade's native belief.",
+  };
+  downloadText(sampleFilename("summary", "json"), JSON.stringify(summary, null, 2), "application/json;charset=utf-8");
+}
+
 // ---- interaction ----------------------------------------------------------- //
 function onHover(ev, q) {
   state.hoverQubit = q;
+  state.inspectTarget = { type: "data", index: q };
   els.lattice.selectAll("circle.data-dot").classed("hover", (d) => d.index === q);
   drawTrace();
+  renderDataInspector(q);
   const row = curTrace()[state.depth];
   const llr = row[q];
   const prob = 1 / (1 + Math.exp(llr)); // P(error) from LLR=log((1-q)/q)
@@ -785,9 +1224,11 @@ function onHover(ev, q) {
 
 function onLeave() {
   state.hoverQubit = null;
+  state.inspectTarget = null;
   els.lattice.selectAll("circle.data-dot").classed("hover", false);
   els.tooltip.style("opacity", 0);
   document.getElementById("traceTitle").textContent = "Per-qubit belief vs depth";
+  renderInspectorDefault();
   drawTrace();
 }
 
@@ -795,17 +1236,53 @@ function updateStatus() {
   const exp = curExp();
   const run = curRun();
   const ok = run.success;
-  const pred = (run.predicted_observables || []).join(",");
-  const truth = (run.true_observables || []).join(",");
+  const predArr = run.predicted_observables || [];
+  const trueArr = run.true_observables || [];
+  const obs = observableSupports();
+  const useChips = state.demoMode && obs && obs.length;
+
+  // In demo mode each observable bit becomes a clickable circle: filled = flip,
+  // red ring = predicted/true mismatch, blue ring = the one highlighted on the
+  // lattice. Clicking selects that observable's reduced logical representative.
+  const obsRow = (label, arr, other) => {
+    if (useChips && arr.length) {
+      const chips = arr
+        .map((b, i) => {
+          const mism = other && other[i] != null && other[i] !== b;
+          const cls = ["obs-chip"];
+          if (b) cls.push("on");
+          if (i === state.selectedObs) cls.push("sel");
+          if (mism) cls.push("err");
+          const title = `observable ${i} = ${b}${mism ? " (predicted/true mismatch)" : ""} - click to highlight its logical string`;
+          return `<button type="button" class="${cls.join(" ")}" data-obs="${i}" title="${title}">${i}</button>`;
+        })
+        .join("");
+      return `<div class="row obs-row"><span class="k">${label}</span><span class="v obs-chips">${chips}</span></div>`;
+    }
+    return `<div class="row"><span class="k">${label}</span><span class="v">[${arr.join(",")}]</span></div>`;
+  };
+  const selW = useChips ? (obs[state.selectedObs] || []).length : 0;
+  const hint = useChips
+    ? `<div class="row obs-hint"><span class="k">highlighted</span><span class="v">observable ${state.selectedObs}: weight-${selW} ${state.data.observable_basis || ""}-logical string</span></div>`
+    : "";
+
   els.status.innerHTML = `
     <div class="row"><span class="k">native outcome</span>
       <span class="badge ${ok ? "good" : "bad"}">${ok ? "logical success" : "logical error"}</span></div>
-    <div class="row"><span class="k">predicted observables</span><span class="v">[${pred}]</span></div>
-    <div class="row"><span class="k">true observables</span><span class="v">[${truth}]</span></div>
+    ${obsRow("predicted observables", predArr, trueArr)}
+    ${obsRow("true observables", trueArr, predArr)}
+    ${hint}
     <div class="row"><span class="k">injected error weight</span><span class="v">${exp.weight}</span></div>
     <div class="row"><span class="k">syndrome weight</span><span class="v">${(exp.syndrome || []).reduce((a, b) => a + b, 0)}</span></div>
     <div class="row"><span class="k">${state.data.axis_label}</span><span class="v">${state.depth} / ${state.data.max_iter}</span></div>`;
+
+  if (useChips) {
+    els.status.querySelectorAll(".obs-chip").forEach((el) => {
+      el.addEventListener("click", () => selectObservable(+el.dataset.obs));
+    });
+  }
   renderNarration();
+  renderDemoGuide();
 }
 
 function setDepth(d) {
@@ -829,6 +1306,18 @@ function togglePlay() {
   }, PLAY_INTERVAL_MS);
 }
 
+function jumpToFirstFailure() {
+  if (!state.data) return;
+  const idx = state.data.experiments.findIndex((e) => e.outcome === "logical error");
+  if (idx >= 0) selectExperiment(idx);
+}
+
+function jumpToBestCurated() {
+  const items = curatedCandidates();
+  const item = items.find((x) => x.key === "failure") || items.find((x) => x.key === "low-margin") || items[0];
+  if (item) selectExperiment(item.idx);
+}
+
 // ---- wiring ---------------------------------------------------------------- //
 els.codeSelect.addEventListener("change", (e) => loadFamily(+e.target.value));
 els.pSelect.addEventListener("change", (e) => loadFamily(state.familyIdx, +e.target.value));
@@ -847,9 +1336,18 @@ els.stepBtn.addEventListener("click", () =>
 );
 els.toggleTruth.addEventListener("change", applyTruth);
 els.toggleSyndrome.addEventListener("change", applySyndrome);
+if (els.toggleDemo) els.toggleDemo.addEventListener("change", (e) => setDemoMode(e.target.checked));
+if (els.demoFirstFailureBtn) els.demoFirstFailureBtn.addEventListener("click", jumpToFirstFailure);
+if (els.demoBestExampleBtn) els.demoBestExampleBtn.addEventListener("click", jumpToBestCurated);
+if (els.exportLatticeBtn) els.exportLatticeBtn.addEventListener("click", () => downloadSvg(els.lattice.node(), sampleFilename("lattice", "svg")));
+if (els.exportTraceBtn) els.exportTraceBtn.addEventListener("click", () => downloadSvg(els.tracePlot.node(), sampleFilename("trace", "svg")));
+if (els.exportMarginBtn) els.exportMarginBtn.addEventListener("click", () => downloadSvg(els.marginPlot.node(), sampleFilename("separation", "svg")));
+if (els.exportLogicalBtn) els.exportLogicalBtn.addEventListener("click", () => downloadSvg(els.logicalPlot.node(), sampleFilename("logical", "svg")));
+if (els.exportSummaryBtn) els.exportSummaryBtn.addEventListener("click", exportSummary);
 window.addEventListener("resize", () => {
   drawTrace();
   drawMargin();
+  drawLogical();
 });
 window.addEventListener("keydown", (e) => {
   const tag = document.activeElement && document.activeElement.tagName;

@@ -34,7 +34,9 @@ from qldpc_bench.decoders.cascade_visualization.belief_site import (
     _bb_relay_geometry,
     _experiment_from_trace,
     _logical_support,
+    _min_weight_logical_supports,
 )
+from qldpc_bench.decoders.cascade.geometry import gf2_rank
 from qldpc_bench.decoders.cascade_visualization.cli import _assemble_belief_site
 from qldpc_bench.decoders.cascade_visualization.config import ProbeTrainingConfig
 from qldpc_bench.decoders.cascade_visualization.edge_probe import fit_edge_probes
@@ -182,6 +184,9 @@ def test_build_belief_data_schema_shapes_and_labels(tmp_path):
         trace = np.asarray(run["posterior_trace"], dtype=float)
         assert trace.shape == (depth + 1, n_data)
         assert np.all(np.abs(trace) <= LLR_CLAMP + 1e-6)
+        logical = np.asarray(run["logical_probs_trace"], dtype=float)
+        assert logical.shape[0] == depth + 1
+        assert np.all((logical >= 0.0) & (logical <= 1.0))
         belief = np.asarray(run["final_belief"], dtype=float)
         assert np.all((belief >= 0.0) & (belief <= 1.0))
         assert all(0 <= b < n_data for b in exp["support_bits"])
@@ -195,6 +200,33 @@ def test_build_belief_data_schema_shapes_and_labels(tmp_path):
     assert "actual error" in payload["value_label"]
     assert any("POST-HOC" in w for w in payload["semantic_warnings"])
     assert any("TRUE ERROR" in w for w in payload["semantic_warnings"])
+    assert payload["logical_evidence_label"] == "final readout applied to intermediate representation"
+
+
+def test_min_weight_logical_supports_valid_and_at_distance():
+    # Each reduced representative must stay in its logical coset (differ from the
+    # basis row only by X-stabilisers), be a valid X-logical (zero Z-syndrome),
+    # and have weight >= distance, with the lightest hitting the distance.
+    g = BBCodeGeometry.from_spec("bb72")
+    hx = np.asarray(g.hx, np.uint8) & 1
+    hz = np.asarray(g.hz, np.uint8) & 1
+    lx = np.asarray(g.logicals.logical_x, np.uint8) & 1
+    lz = np.asarray(g.logicals.logical_z, np.uint8) & 1
+    supports = _min_weight_logical_supports(lx, hz, lz, hx)
+    assert len(supports) == g.logicals.k == 12
+    rank_hx = gf2_rank(hx)
+    weights = []
+    for i, sup in enumerate(supports):
+        r = np.zeros(g.spec.n, np.uint8)
+        r[sup] = 1
+        diff = (r ^ lx[i])[None, :]
+        assert gf2_rank(np.vstack([hx, diff])) == rank_hx  # same coset as lx[i]
+        assert not (hz @ r % 2).any()  # valid X-logical: zero Z-syndrome
+        weights.append(int(r.sum()))
+    assert all(w >= g.spec.expected_d for w in weights)
+    assert min(weights) == g.spec.expected_d == 6
+    # never heavier than the raw basis rows
+    assert max(weights) <= int(lx.sum(axis=1).max())
 
 
 # --------------------------------------------------------------------------- #
@@ -369,6 +401,26 @@ def test_experiment_bitflip_has_no_pauli_support():
     exp = _experiment_from_trace(0, _fake_trace(None), n_layers=3)
     assert exp["pauli_support"] is None
     assert exp["support_bits"] == [2, 3, 4]
+
+
+def test_experiment_serializes_optional_logical_trace():
+    trace = _fake_trace(None, n_layers=3)
+    for i, layer in enumerate(trace.layers):
+        layer.logical_probs = np.array([0.2 + 0.3 * i], dtype=np.float32)
+        layer.logical_logits = np.array([-1.0 + 1.0 * i], dtype=np.float32)
+
+    exp = _experiment_from_trace(0, trace, n_layers=3)
+    run = exp["decoder_runs"]["cascade_probe"][0]
+    assert run["logical_probs_trace"] == [[0.2], [0.5], [0.8]]
+    assert run["logical_prediction_trace"] == [[0], [0], [1]]
+    assert run["logical_logits_trace"] == [[-1.0], [0.0], [1.0]]
+
+
+def test_experiment_omits_logical_trace_when_unavailable():
+    exp = _experiment_from_trace(0, _fake_trace(None), n_layers=3)
+    run = exp["decoder_runs"]["cascade_probe"][0]
+    assert "logical_probs_trace" not in run
+    assert "logical_logits_trace" not in run
 
 
 # --------------------------------------------------------------------------- #

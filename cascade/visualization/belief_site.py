@@ -27,6 +27,7 @@ from typing import Optional
 
 import numpy as np
 
+from ..geometry import gf2_rank, gf2_row_basis
 from .config import VisualizationConfig
 from .trace import CascadeTraceExtractor
 
@@ -124,6 +125,94 @@ def _one_logical_support(mat) -> list:
         return []
     row = int(nz[int(np.argmin(weights[nz]))])
     return [int(j) for j in np.nonzero(a[row])[0]]
+
+
+def _gf2_greedy_descent(vec: np.ndarray, gens: np.ndarray) -> np.ndarray:
+    """Lower the Hamming weight of ``vec`` by repeatedly adding single ``gens``.
+
+    Each generator lies in the stabiliser row space, so adding it never leaves the
+    operator's logical coset; the result is therefore always a valid representative
+    of the same logical class, of weight <= the input.
+    """
+    vec = np.asarray(vec, np.uint8) & 1
+    w = int(vec.sum())
+    improved = True
+    while improved:
+        improved = False
+        for g in gens:
+            cand = vec ^ g
+            cw = int(cand.sum())
+            if cw < w:
+                vec, w, improved = cand, cw, True
+    return vec
+
+
+def _min_weight_logical_supports(
+    L_target: np.ndarray,
+    H_syn: np.ndarray,
+    L_class: np.ndarray,
+    H_red: np.ndarray,
+    *,
+    seed: int = 0,
+    restarts: int = 60,
+) -> list:
+    """Reduced (near-minimum-weight) supports for each row of ``L_target``.
+
+    Each row is a logical operator. We return a low-weight representative of its
+    coset modulo ``rowspace(H_red)`` -- adding those stabilisers preserves both the
+    ``H_syn`` syndrome and the ``L_class`` logical class, so the representative is
+    equivalent to the original operator. Finding the true coset minimum is NP-hard;
+    we use BP-OSD as a strong starting point when ``ldpc`` is importable, then a
+    deterministic GF(2) greedy stabiliser descent with randomized restarts. The
+    original row is always a candidate, so the output is never heavier than input.
+    """
+    L_target = np.asarray(L_target, np.uint8) & 1
+    H_syn = np.asarray(H_syn, np.uint8) & 1
+    L_class = np.asarray(L_class, np.uint8) & 1
+    k, n = L_target.shape
+    gens = gf2_row_basis(H_red)
+    rank_red = gf2_rank(H_red)
+    rng = np.random.default_rng(seed)
+
+    bposd = None
+    try:  # optional: ldpc (baselines extra) gives a stronger low-weight start
+        from ldpc import BpOsdDecoder
+        from scipy.sparse import csc_matrix
+
+        A = np.vstack([H_syn, L_class]).astype(np.uint8) & 1
+        bposd = BpOsdDecoder(
+            csc_matrix(A), error_channel=[0.03] * n, max_iter=80,
+            bp_method="product_sum", osd_method="osd_cs", osd_order=10,
+        )
+    except Exception:
+        bposd = None
+
+    def _in_coset(vec: np.ndarray, target: np.ndarray) -> bool:
+        diff = (vec ^ target)[None, :]
+        return gf2_rank(np.vstack([H_red, diff])) == rank_red
+
+    supports = []
+    for i in range(k):
+        target = L_target[i]
+        best = _gf2_greedy_descent(target, gens)  # greedy from the row: always valid
+        if bposd is not None:
+            try:
+                synd = np.concatenate([(H_syn @ target) % 2, (L_class @ target) % 2])
+                cand = np.asarray(bposd.decode(np.ascontiguousarray(synd.astype(np.uint8))), np.uint8) & 1
+                cand = _gf2_greedy_descent(cand, gens)
+                if _in_coset(cand, target) and int(cand.sum()) < int(best.sum()):
+                    best = cand
+            except Exception:
+                pass
+        for _ in range(restarts):  # random kicks then descend (all stay in coset)
+            x = target.copy()
+            for _ in range(int(rng.integers(1, 4))):
+                x = x ^ gens[int(rng.integers(len(gens)))]
+            x = _gf2_greedy_descent(x, gens)
+            if int(x.sum()) < int(best.sum()):
+                best = x
+        supports.append([int(j) for j in np.nonzero(best)[0]])
+    return supports
 
 
 def _bb_embed_shifts(hx, hz, ell, m):
@@ -501,6 +590,8 @@ def _experiment_from_trace(idx: int, trace, n_layers: int) -> dict:
     true_err = s.get("true_error")
     beliefs = [np.asarray(layer.edge_probe_prob, dtype=float) for layer in trace.layers]
     posterior = np.stack([belief_to_llr(b) for b in beliefs], axis=0)  # [n_layers, n_data]
+    logical_probs = [getattr(layer, "logical_probs", None) for layer in trace.layers]
+    logical_logits = [getattr(layer, "logical_logits", None) for layer in trace.layers]
     final_q = beliefs[-1]
     final_dec = (final_q > 0.5).astype(int)
     obs_pred = np.asarray(s["observables_pred"], dtype=np.uint8)
@@ -538,6 +629,13 @@ def _experiment_from_trace(idx: int, trace, n_layers: int) -> dict:
         "predicted_observables": [int(v) for v in obs_pred],
         "true_observables": None if obs_true is None else [int(v) for v in obs_true],
     }
+    if logical_probs and all(v is not None for v in logical_probs):
+        probs = np.stack([np.asarray(v, dtype=float) for v in logical_probs], axis=0)
+        run["logical_probs_trace"] = np.round(probs, 4).tolist()
+        run["logical_prediction_trace"] = (probs > 0.5).astype(int).tolist()
+    if logical_logits and all(v is not None for v in logical_logits):
+        logits = np.stack([np.asarray(v, dtype=float) for v in logical_logits], axis=0)
+        run["logical_logits_trace"] = np.round(logits, 4).tolist()
     return {
         "mode": "sampled",
         "core_seed": int(idx),
@@ -590,7 +688,7 @@ def build_belief_data(
         save_node_pca3=False,
         save_directional_flow=False,
         save_topk_messages=0,
-        logical_evidence_mode="final_only",
+        logical_evidence_mode="final_head_on_each_layer",
         save_representative_recovery=False,
         base_recovery_backend="none",
         edge_probe_path=edge_probe_path,
@@ -609,13 +707,31 @@ def build_belief_data(
         raise RuntimeError("edge-probe beliefs missing; check edge_probe_path matches the checkpoint")
 
     if code_family == "bb":
-        geom = _bb_relay_geometry(extractor.source.geometry)
+        gsrc = extractor.source.geometry
+        geom = _bb_relay_geometry(gsrc)
         _task_basis = getattr(extractor.source.task, "basis", extractor.config.model.task_basis)
         syndrome_basis = "x" if _task_basis == "z" else "z"
+        # Per-observable logical representative (reduced to ~min weight). The task
+        # reads observable i as error . logical_x[i] for task basis "z" (X-type
+        # logicals; reduce mod rowspace(hx), syndrome hz, class read by logical_z),
+        # and error . logical_z[i] for task basis "x" (mirror).
+        _hx = np.asarray(gsrc.hx, np.uint8) & 1
+        _hz = np.asarray(gsrc.hz, np.uint8) & 1
+        _lx = np.asarray(gsrc.logicals.logical_x, np.uint8) & 1
+        _lz = np.asarray(gsrc.logicals.logical_z, np.uint8) & 1
+        if _task_basis == "z":
+            observable_supports = _min_weight_logical_supports(_lx, _hz, _lz, _hx)
+            observable_basis = "x"
+        else:
+            observable_supports = _min_weight_logical_supports(_lz, _hx, _lx, _hz)
+            observable_basis = "z"
     else:
         code = extractor.source.task.code
         geom = _surface_relay_geometry(code)
         syndrome_basis = _syndrome_basis(extractor.source.task, code)
+        # Surface memory has a single logical observable; reuse its representative.
+        observable_supports = [list(geom.get("logical_x_support", []))]
+        observable_basis = "x"
     n_layers = len(traces[0].layers)
     p_eff = float(viz.p) if viz.p is not None else float(extractor.config.noise.p)
 
@@ -687,6 +803,9 @@ def build_belief_data(
         "color_domain": color_domain,
         "is_cascade": True,
         "syndrome_basis": syndrome_basis,
+        "observable_supports": observable_supports,
+        "observable_basis": observable_basis,
+        "logical_evidence_label": "final readout applied to intermediate representation",
         "checkpoint_path": str(checkpoint_path),
         "edge_probe_path": str(edge_probe_path),
         "edge_probe_val_metrics": probe_meta.get("val_metrics"),

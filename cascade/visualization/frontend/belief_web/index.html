@@ -11,7 +11,10 @@
   <header>
     <div class="title-row">
       <h1>Cascade &middot; probe belief on the code embedding</h1>
-      <span class="pill" id="codePill">&mdash;</span>
+      <div class="title-actions">
+        <label class="demo-switch"><input type="checkbox" id="toggleDemo" /> Demo Mode</label>
+        <span class="pill" id="codePill">&mdash;</span>
+      </div>
     </div>
     <p class="subtitle">
       Post-hoc diagnostic edge-probe belief animated across <strong>network depth</strong>
@@ -97,9 +100,203 @@
       </aside>
     </section>
 
+    <section class="panel demo-panel demo-only" id="demoGuidePanel">
+      <div>
+        <h2>Educational demo mode</h2>
+        <p id="demoGuide">
+          Turn the depth slider into a paper-to-viewer tour: inputs are syndrome bits,
+          colors are post-hoc edge-probe readouts, and Cascade's native decision is the
+          logical observable flip shown in the status panel.
+        </p>
+      </div>
+      <div class="demo-quick">
+        <button id="demoFirstFailureBtn">Jump to failure</button>
+        <button id="demoBestExampleBtn">Pick curated example</button>
+      </div>
+    </section>
+
+    <section class="demo-grid demo-only">
+      <div class="panel demo-card">
+        <h2>Paper-to-viewer mapping</h2>
+        <div class="paper-map" id="paperMap"></div>
+      </div>
+      <div class="panel demo-card">
+        <h2>Curated examples and failure browser</h2>
+        <div class="example-list" id="curatedExamples"></div>
+      </div>
+    </section>
+
+    <section class="demo-grid demo-only">
+      <div class="panel demo-card">
+        <div class="trace-head">
+          <span id="logicalTitle">Logical probability vs depth</span>
+        </div>
+        <svg id="logicalPlot" preserveAspectRatio="xMidYMid meet"></svg>
+        <p class="hint" id="logicalHint"></p>
+      </div>
+      <div class="panel demo-card">
+        <h2>Check/data hover inspector</h2>
+        <div class="inspector" id="inspector">
+          Hover a data qubit or stabilizer check to inspect its role in this sample.
+        </div>
+      </div>
+    </section>
+
+    <section class="panel export-panel demo-only">
+      <h2>Export figures</h2>
+      <div class="export-actions">
+        <button id="exportLatticeBtn">Download lattice SVG</button>
+        <button id="exportTraceBtn">Download qubit trace SVG</button>
+        <button id="exportMarginBtn">Download separation SVG</button>
+        <button id="exportLogicalBtn">Download logical SVG</button>
+        <button id="exportSummaryBtn">Download sample summary</button>
+      </div>
+    </section>
+
     <section class="panel warnings">
       <h2>How to read this (honest semantics)</h2>
       <ul id="warnings"></ul>
+    </section>
+
+    <section class="panel glossary">
+      <div class="glossary-head">
+        <h2>Glossary: Cascade-paper terms in this viewer</h2>
+        <p>
+          Cascade natively maps syndrome bits to logical observable flips. The
+          per-qubit colors below are a diagnostic overlay read from frozen
+          Cascade features, not the decoder's raw output.
+        </p>
+      </div>
+
+      <details open>
+        <summary>Post-hoc diagnostic edge-probe belief</summary>
+        <p>
+          The per-data-qubit color field shown in this viewer. A small probe is
+          trained after Cascade is trained; Cascade is frozen, and the probe
+          learns to read local information from Cascade's hidden features at
+          each network depth.
+        </p>
+        <p>
+          It asks: from the frozen Cascade features at this depth, how likely
+          does this data qubit look like part of the chosen error/correction
+          support?
+        </p>
+        <pre><code>train Cascade:
+    syndrome bits -&gt; logical observable flips
+
+freeze Cascade
+
+train edge probe:
+    trace = Cascade.forward(syndrome, return_trace=True)
+    for each depth l and data qubit q:
+        features = features_near_qubit(trace.hidden_state[l], q)
+        label = target_support[q]
+        train probe_l(features) -&gt; label
+
+viewer:
+    p = probe_l(features_near_qubit(h_l, q))
+    LLR = log((1 - p) / p)
+    color qubit q by LLR</code></pre>
+        <p>
+          It is not Cascade's native output, not a BP message, not a BP
+          marginal, and not a guaranteed physical posterior.
+        </p>
+      </details>
+
+      <div class="glossary-grid">
+        <details>
+          <summary>Syndrome / detection event</summary>
+          <p>
+            The binary input to the decoder. A fired check/detector is shown as
+            a highlighted stabilizer node.
+          </p>
+        </details>
+        <details>
+          <summary>Logical observable flip</summary>
+          <p>
+            Cascade's native prediction: whether each encoded logical
+            observable was flipped by the noise.
+          </p>
+        </details>
+        <details>
+          <summary>Network depth</summary>
+          <p>
+            The feedforward states h0, h1, ..., hL through Cascade's residual
+            blocks. This is not BP iteration and does not need to converge
+            monotonically.
+          </p>
+        </details>
+        <details>
+          <summary>Hidden feature</summary>
+          <p>
+            A learned internal vector used by Cascade to make the logical
+            decision. Hidden features are not physical probabilities or
+            bitwise marginals.
+          </p>
+        </details>
+        <details>
+          <summary>LLR color</summary>
+          <p>
+            The viewer maps probe probability p to log((1 - p) / p). Red means
+            target-likely, blue means clean/target-absent, and white means
+            uncertain.
+          </p>
+        </details>
+        <details>
+          <summary>True error</summary>
+          <p>
+            The actual simulated Pauli error inserted into the sample. It is
+            shown only because these are generated simulation samples.
+          </p>
+        </details>
+        <details>
+          <summary>Representative recovery</summary>
+          <p>
+            One displayed correction support consistent with the syndrome and
+            predicted logical class. It is a representative explanation, not
+            Cascade's raw native output.
+          </p>
+        </details>
+        <details>
+          <summary>Degeneracy</summary>
+          <p>
+            Many physically different error/correction supports can be
+            equivalent because they differ by stabilizers. Logical success does
+            not require exactly reconstructing the true microscopic error.
+          </p>
+        </details>
+        <details>
+          <summary>Depolarizing X/Y/Z</summary>
+          <p>
+            A qubit may carry X, Y, or Z. In a single-basis CSS view, one
+            component is decoded here, Y participates in both bases, and the
+            commuting component is invisible here.
+          </p>
+        </details>
+        <details>
+          <summary>Invisible here</summary>
+          <p>
+            The Pauli component commutes with the displayed stabilizer family,
+            so it creates no syndrome in this basis. It is handled by the
+            conjugate basis, not globally ignored.
+          </p>
+        </details>
+        <details>
+          <summary>BB checkerboard torus</summary>
+          <p>
+            The BB/Gross code layout is an unwrapped torus. Long wrap-around
+            edges are local on the torus even when they look long on screen.
+          </p>
+        </details>
+        <details>
+          <summary>A/B Tanner bond</summary>
+          <p>
+            BB/Gross Tanner edges grouped by the A and B polynomial pieces. In
+            the 3/6 Gross-family rendering, each weight-6 check has three A
+            bonds and three B bonds.
+          </p>
+        </details>
+      </div>
     </section>
   </main>
 

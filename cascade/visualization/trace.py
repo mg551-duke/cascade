@@ -301,7 +301,11 @@ class CascadeTraceExtractor:
 
         hidden = [_to_numpy(h) for h in hidden_torch]
         deltas = [None if d is None else _to_numpy(d) for d in deltas_torch]
-        layer_logits = self._layer_logits(hidden_torch)
+        try:
+            layer_logits = self._layer_logits(hidden_torch)
+        except Exception:
+            layer_logits = None
+            self._missing.append("logical_probs")
 
         geometry = self.geometry_dict()
         detector_sites = np.asarray(geometry.get("detector_sites", []), dtype=np.int64)
